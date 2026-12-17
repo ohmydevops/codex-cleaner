@@ -17,6 +17,7 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh){
 function Get-Process {param($Name,$ErrorAction) if($global:busy){'Codex'}}
 function Read-Host {param($Prompt) $global:answer}
 $global:busy=$true
+if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '2 files')){throw 'Inline scan failed'}
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
 $global:answer='cancel'

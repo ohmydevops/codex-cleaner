@@ -34,9 +34,10 @@ function Show-Line([string]$Message,[string]$Tint='Gray'){
  }elseif($color){Write-Host $Message -ForegroundColor $Tint}else{Write-Output $Message}
 }
 if($Mode -eq 'menu'){
+ $entry=$MyInvocation.MyCommand.ScriptBlock
  $view='scan'
  while($true){
-  & $PSCommandPath -Mode $view -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain
+  & $entry -Mode $view -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain
   $view='scan'
   Show-Line ''
   Show-Line '  [1] Refresh       [2] Largest chats     [3] Change age' White

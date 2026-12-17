@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Codex Cleaner | Bash 3.2+ | macOS & Linux
+# A subshell per pass keeps the menu usable with bash -c and no script on disk.
+codex_cleaner() (
 set -o pipefail
 export LC_ALL=C
 die(){ printf '  %s\n' "$*" >&2; exit 1; }
@@ -40,7 +42,7 @@ if [[ $mode == menu ]]; then
  view=scan
  while :; do
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
-  bash "$0" "$view" "${args[@]}"
+  codex_cleaner "$view" "${args[@]}"
   view=scan; flag=protected; ((clip)) && flag=INCLUDED
   printf '\n%s  [1] Refresh       [2] Largest chats     [3] Change age\n  [4] Review files  [5] Clean manually    [Q] Quit%s\n' "$b" "$z"
   printf '%s  [6] Pasted images: %s%s\n  Choose > ' "$y" "$flag" "$z"
@@ -191,3 +193,5 @@ done
 printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed))"
 ((removed == count)) || exit 2
 exit 0
+)
+codex_cleaner "$@"

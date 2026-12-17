@@ -16,6 +16,7 @@ for mock_platform in "$(uname -s)"; do
  for f in "$a" "$b" "$c" "$chat" "$project" "$fresh";do echo abc > "$f";done
  touch -t 202001011200 "$a" "$b" "$c" "$chat" "$project"
  bash "$script" list --top --plain
+ bash -c "$(cat "$script")" codex-cleaner scan --plain | grep '2 files'
  bash "$script" clean --clipboard <<< cancel | grep Cancelled
  [[ -f $a && -f $b && -f $c ]]
  if bash "$script" auto --clipboard 2>/dev/null;then exit 12;fi
