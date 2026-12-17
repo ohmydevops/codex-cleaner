@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $tool=(Resolve-Path codex-cleaner.ps1).Path
 $root=Join-Path $PWD ('.fixtures\win '+[guid]::NewGuid().ToString())
-$env:USERPROFILE=$root;$env:CODEX_HOME="$root\.codex";$env:TEMP="$root\Temp";$env:LOCALAPPDATA="$root\local";$env:APPDATA="$root\roaming"
+$env:USERPROFILE=$root;$env:CODEX_HOME="$root\.codex";$env:TEMP="$root\local\Temp";$env:LOCALAPPDATA="$root\local";$env:APPDATA="$root\roaming"
 $cache="$env:APPDATA\Codex\web\Codex\Default\Code Cache\js"
 $logs="$env:LOCALAPPDATA\Codex\Logs"
 $project="$root\.codex\worktrees\project"
@@ -37,8 +37,22 @@ foreach($mode in 'auto','check','database','clean','reset'){
  try{& $tool $mode -Plain | Out-Null;throw "Did not block $mode"}catch{if($_.Exception.Message -notlike '*Storage paths differ*'){throw}}
 }
 if(!(Test-Path $a) -or !(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Unexpected change'}
-# Exercise file operations in a synthetic profile.
 $source=[IO.File]::ReadAllText($tool)
+# Exercise the real check with only the OS profile identity and Temp layout adapted.
+$marker=Join-Path $env:CODEX_HOME '.sqlite-maintenance.lock'
+[IO.File]::WriteAllText($marker,'')
+$fixtureCheck=[scriptblock]::Create(($source -replace '(?s) if\(\$env:USERPROFILE -ne .*? foreach\(\$path in \$web,\$logs\)', ' foreach($path in $web,$logs)'))
+if(!(& $fixtureCheck check -Plain | Select-String 'Storage verified')){throw 'Idle lock blocked startup'}
+$held=[IO.File]::Open($marker,'Open','Read','ReadWrite')
+try{
+ try{& $fixtureCheck check -Plain | Out-Null;throw 'Accepted active maintenance lock'}
+ catch{if($_.Exception.Message -notlike '*maintenance lock is busy*'){throw}}
+}finally{$held.Dispose()}
+[IO.File]::WriteAllText($marker,'unexpected')
+try{& $fixtureCheck check -Plain | Out-Null;throw 'Accepted nonempty maintenance marker'}
+catch{if($_.Exception.Message -notlike '*Unexpected maintenance marker*'){throw}}
+[IO.File]::WriteAllText($marker,'')
+# Exercise file operations in a synthetic profile.
 $tool="$root\fixture.ps1"
 [IO.File]::WriteAllText($tool,($source -replace '(?s)function Assert-Profile.*?function Show-Step','function Assert-Profile {}\nfunction Show-Step'.Replace('\n', [Environment]::NewLine)))
 $global:busy=$true
@@ -123,6 +137,7 @@ Start-Sleep -Seconds 1
 $global:answer='RESET'
 & $tool reset -Plain
 if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
+if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Reset changed maintenance marker'}
 $set=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
 $manifest=Join-Path $set.FullName 'manifest.json'
 if([IO.File]::ReadAllText($manifest).Contains('auth.json')){throw 'Login path in backup'}

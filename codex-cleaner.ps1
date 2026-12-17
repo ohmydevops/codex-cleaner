@@ -129,7 +129,17 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
  if(!$Full){return}
  $sqlDir=Join-Path $base 'sqlite'
  if((Test-Path -LiteralPath $sqlDir) -and !(Test-Physical $sqlDir)){throw 'Linked SQLite folder.'}
- $dbs=@(Get-ChildItem -LiteralPath $base -Force | Where-Object Name -Match '\.(sqlite|db)($|-)')
+ # Codex leaves this empty marker on disk after exit. Probe it without
+ # creating, modifying or removing it. All other SQLite names stay in scope.
+ $dbs=@(foreach($item in (Get-ChildItem -LiteralPath $base -Force)){
+  if($item.Name -ceq '.sqlite-maintenance.lock'){
+   if($item.PSIsContainer -or !(Test-Physical $item.FullName)){throw 'Unexpected maintenance marker. Leave it in place.'}
+   try{$probe=[IO.File]::Open($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)}
+   catch{throw 'Database maintenance lock is busy or inaccessible. Close Codex and retry.'}
+   try{if($probe.Length -ne 0){throw 'Unexpected maintenance marker. Leave it in place.'}}
+   finally{$probe.Dispose()}
+  }elseif($item.Name -match '\.(sqlite|db)($|-)'){$item}
+ })
  if((Test-Path -LiteralPath $sqlDir)){$dbs+=@(Get-ChildItem -LiteralPath $sqlDir -Force)}
  if(!$dbs.Count -and $Mode -ne 'database'){
   if($Snapshot -eq '-'){return}
@@ -198,6 +208,11 @@ function check(){
   ensure(fs.lstatSync(dir).isDirectory(),'Missing or linked database directory')
   for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
    const rel=prefix+entry.name
+   if(rel==='.sqlite-maintenance.lock'){
+    const marker=fs.lstatSync(path.join(root,rel))
+    ensure(marker.isFile() && marker.size===0 && marker.nlink===1,'Unexpected maintenance marker. Leave it in place.')
+    continue
+   }
    if(!prefix && !/\.(sqlite|db)($|-)/i.test(rel))continue
    if(logsOnly && !/^logs_2\.sqlite($|-)/.test(rel))continue
    ensure(entry.isFile() && Object.hasOwn(profile,rel),'Unknown database or SQLite sidecar '+rel+' (close Codex)')
@@ -479,10 +494,7 @@ function Show-Verification {
  if($Mode -eq 'menu'){Show-Line $overview White}
  if($problem){
   if($problem -like 'Close Codex*'){Show-Line '  Close Codex and its CLI before making changes.' Yellow}
-  elseif($problem -like '*.sqlite-maintenance.lock*'){
-   Show-Line '  Reset blocked by a database lock (.sqlite-maintenance.lock).' Yellow
-   Show-Line '  Close Codex and its CLI, then retry. Leave the lock file in place.'
-  }else{Show-Line "  Reset blocked. $problem" Yellow}
+  else{Show-Line "  Reset blocked. $problem" Yellow}
   if($Mode -eq 'check'){throw $problem}
  }elseif($Mode -eq 'check'){Show-Line '  Storage verified.' Green}
 }
