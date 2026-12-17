@@ -2,14 +2,14 @@
 
 [راهنمای فارسی](README.fa.md) · [Download ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip) · [Tests](https://github.com/ohmydevops/codex-cleaner/actions)
 
-Clear old Codex caches and logs. Local Codex conversations, settings, source files and uncommitted changes are protected. The cleaner never connects to ChatGPT or Codex Cloud.
+Review old caches and logs, reset local Codex data or restore a backup. Project files, skills and `config.toml` stay in place.
 
 ![Example terminal dashboard](docs/preview.svg)
 
 ### Run with curl
 
 > [!WARNING]
-> **Run at your own risk.** These commands execute the latest code from `main`. Review the scripts and back up important files. Deletion is permanent.
+> **Run at your own risk.** These commands execute the latest code from `main`. Review the scripts and back up important files. Without a backup, deletion is permanent.
 
 **Windows · PowerShell**
 
@@ -24,6 +24,6 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 s=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$s"
 ```
 
-Press **1** to refresh, **4** to review paths and **5** to clean. Close Codex first and type `DELETE` to confirm. **6** includes old pasted images that chats may still need. **Q** quits.
+Use **1–4** to toggle categories, **T** to set the age and **V** to preview. **C** asks about a backup before cleanup. **M** opens disk usage, paths, restore and local reset. Reset removes local chats and file-based login data. Cloud chats are unaffected.
 
 [Advanced options and automation](docs/usage.md)
