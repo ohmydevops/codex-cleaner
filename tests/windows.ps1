@@ -19,8 +19,9 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
+$global:backupChoice=''
 function Read-Host {param($Prompt)
- if($Prompt -like '*Back up every*'){return 'y'}
+ if($Prompt -like '*Back up every*'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
  $global:answer
 }
@@ -39,6 +40,29 @@ if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){t
 if(!(& $tool scan -NoCode -NoLogs -NoWeb -Plain | Select-String 'eligible    0 files')){throw 'Empty selection failed'}
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
+$mockTool="$root\space.ps1"
+$mock=[IO.File]::ReadAllText($tool).Replace('function Get-AvailableBytes($Location) {','function Get-AvailableBytes($Location) { $global:queries++; return $global:freeBytes;')
+[IO.File]::WriteAllText($mockTool,$mock)
+$global:answer='RESET'
+$global:queries=0
+foreach($global:freeBytes in 0L,$null){
+ try{& $mockTool reset -Plain | Out-Null;throw 'Accepted unavailable space'}catch{
+  if($_.Exception.Message -notmatch 'Insufficient space|Free space unavailable'){throw}
+ }
+ if(!(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Changed files before space check'}
+}
+if($global:queries -ne 2){throw 'Expected one free space check per backup'}
+$global:freeBytes=63GB+64KB
+$spaceFunctions=$mock.Substring($mock.IndexOf('function Get-AvailableBytes'),$mock.IndexOf('function Save-Snapshot')-$mock.IndexOf('function Get-AvailableBytes'))
+$format=$mock.Substring($mock.IndexOf('function Format-Size'),$mock.IndexOf('function Test-Physical')-$mock.IndexOf('function Format-Size'))
+& ([scriptblock]::Create($format+$spaceFunctions+'Assert-Space 60GB 1 "Large backup"')) 6>$null
+$global:freeBytes=0L
+$global:backupChoice='N'
+$global:queries=0
+$global:answer='cancel'
+& $mockTool reset -Plain | Out-Null
+if(!(Test-Path $chat) -or $global:queries){throw 'Skipping backup bypassed confirmation or queried storage'}
+$global:backupChoice=''
 $global:answer='cancel'
 & $tool clean -Clipboard -Plain -Top | Select-Object -Last 4
 if(!(Test-Path $a) -or !(Test-Path $b) -or !(Test-Path $c)){throw 'cancel failed'}
@@ -55,21 +79,26 @@ if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
 $cfg="$root\.codex\config.toml"
 $db="$root\.codex\state_5.sqlite"
 $personal="$root\.codex\skills\mine\SKILL.md"
+$work="$root\Documents\Codex\2025-08-14\new-chat\work\images\a.png"
+$output="$root\Documents\Codex\2025-08-14\new-chat\outputs\final.pdf"
+$repo="$root\Documents\Codex\2025-08-14\new-chat\work\repo"
 $other="$root\Documents\Codex\my-project\app.js"
-foreach($p in $cfg,$db,$personal,$other){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
+foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\file"){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
 Start-Sleep -Seconds 1
 $global:answer='RESET'
 & $tool reset -Plain
+if((Test-Path $work) -or (Test-Path $output) -or !(Test-Path "$repo\file")){throw 'Wrong chat cleanup scope'}
 if((Test-Path $chat) -or (Test-Path $db) -or !(Test-Path $cfg) -or !(Test-Path $personal) -or !(Test-Path $project) -or !(Test-Path $other)){throw 'Reset bounds failed'}
 if([IO.File]::ReadAllText($cfg) -ne 'saved'){throw 'Config changed in reset'}
 [IO.File]::WriteAllText($cfg,'new config')
 [IO.File]::WriteAllText($db,'new')
-[IO.File]::WriteAllText("$db-wal",'new WAL')
+
 $global:answer='RESTORE'
 & $tool restore -Plain
+if(!(Test-Path $work) -or !(Test-Path $output)){throw 'Missing restored chat files'}
 if([IO.File]::ReadAllText($cfg) -ne 'new config'){throw 'Config changed in restore'}
 if([IO.File]::ReadAllText($db) -ne 'saved' -or !(Test-Path $chat) -or (Test-Path "$db-wal")){throw 'Reset restore failed'}
-$latest=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+$latest=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
 $manifest=Join-Path $latest.FullName 'manifest.json'
 $original=[IO.File]::ReadAllText($manifest)
 [IO.File]::WriteAllText($manifest,'{}')
@@ -78,4 +107,9 @@ try{& $tool restore -Plain;throw 'Accepted broken manifest'}catch{if($_.Exceptio
 [IO.File]::WriteAllText((Join-Path $latest.FullName '0.bin'),'damaged')
 try{& $tool restore -Plain;throw 'Accepted broken file'}catch{if($_.Exception.Message -notlike '*damaged backup*'){throw}}
 if([IO.File]::ReadAllText($db) -ne 'saved'){throw 'Changed DB on failed restore'}
+$before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count
+$global:backupChoice='N'
+$global:answer='RESET'
+if(!(& $mockTool reset -Plain | Select-String 'cannot undo')){throw 'Missing no-backup warning'}
+if($global:queries -or (Test-Path $chat) -or !(Test-Path $project) -or @(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count -ne $before){throw 'No-backup reset failed'}
 'PASS'

@@ -54,10 +54,18 @@ if [[ $mode == menu ]]; then
   [[ $TERM == dumb ]] || printf '\033[2J\033[H'
   if [[ $view == home ]]; then
    printf '%s  CODEX CLEANER   /   Local data%s\n\n' "$a" "$z"
-   printf '%s  READ ONLY   /   No verified macOS or Linux profile%s\n' "$y" "$z"
-   printf '  [1] Disk report    [2] Dry run    [3] More options    [Q] Quit\n  Choose > '
+   printf '  Reset includes chats, sign-in and previous chat work and outputs.\n'
+   if [[ -t 1 && $plain == 0 ]];then
+    (while :; do for frame in '|' '/' '-' '\';do printf '\r  %s Checking Codex storage...' "$frame"; sleep 0.1;done;done) &
+    spin=$!
+    status=$(codex_cleaner check --plain 2>&1)
+    kill "$spin" 2>/dev/null; wait "$spin" 2>/dev/null
+    printf '\r                                      \r'
+   else status=$(codex_cleaner check --plain 2>&1);fi
+   printf '%s\n' "$status"
+   printf '  [1] Preview full reset    [2] Restore backup\n  [3] Dry run               [4] More options    [Q] Quit\n  Choose > '
    read -r choice || break
-   case $choice in 1) view=scan;;2) view=dry-run;;3) view=panel;;q|Q) break;;esac
+   case $choice in 1) view=reset;;2) view=restore;;3) view=dry-run;;4) view=panel;;q|Q) break;;esac
    continue
   fi
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
@@ -98,9 +106,6 @@ if [[ $mode == menu ]]; then
  exit 0
 fi
 os=$(uname -s)
-echo '  READ ONLY | No verified macOS/Linux version and storage profile.'
-echo '  Supported writes require Windows MSIX 26.1212.5555.0, CLI 0.165.0, SQLite v1.'
-case $mode in check|auto|reset|restore|clean) die 'LOCKED. No changes allowed.';; esac
 base=${CODEX_HOME:-$HOME/.codex}
 tmp=${TMPDIR:-/tmp}; tmp=${tmp%/}
 # macOS commonly exposes the temporary directory through /var -> /private/var.
@@ -121,14 +126,20 @@ running(){
  local procs
  procs=$(ps -A -o comm=) || return 0
  [[ -n $procs ]] || return 0
- grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex helper.*)$' <<< "$procs"
+ grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server|codex helper.*)$' <<< "$procs"
+ [[ $? != 1 ]]
 }
 meta(){
  if [[ $os == Darwin ]]; then stat -f '%z %m %i %d %u %l %c' "$1"
  else stat -c '%s %Y %i %d %u %h %Z' -- "$1"; fi
 }
 vault="$HOME/.codex-cleaner-backups"
-groups=(sessions archived_sessions cache sqlite dictation-history memories)
+chats="$HOME/Documents/Codex"
+groups=(sessions archived_sessions cache sqlite dictation-history)
+chat_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}/[[:alnum:]_-]+/(work|outputs)/.+'
+session_re='^(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9-]{36}[.]jsonl([.]zst)?$'
+script_path=$0
+[[ $script_path == /* ]] || script_path="$PWD/$script_path"
 root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json([.]lock)?|auth[.]lock|cap_sid|installation_id|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite(-(wal|shm|journal))?)$'
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 log_re='^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+[.]log$'
@@ -149,17 +160,25 @@ allowed(){
  physical "$f" || return 1
  parent=${f%/*}
  while [[ -n $parent && $parent != "$HOME" ]]; do
-  [[ ! -e $parent/.git && ! -L $parent/.git ]] || return 1
+  [[ ! -e $parent/.git && ! -L $parent/.git && ! -e $parent/.hg && ! -e $parent/.svn ]] || return 1
   parent=${parent%/*}
  done
  if [[ $f == "$web/"* ]]; then
   rel=${f#"$web"/}
-  [[ $rel =~ $cache_re || ( $scope == 1 && $rel =~ ^(web/Codex/)?(Default/|Cache/|Code\ Cache/|GPUCache/|Local\ State$|Preferences$|Cookies$|Cookies-journal$|Session\ Storage/|Local\ Storage/|IndexedDB/|Network/) ) ]]
+  [[ $rel =~ $cache_re ]]
  elif [[ $f == "$logs/"* ]]; then [[ ${f#"$logs"/} =~ $log_re ]]
  elif [[ ${f%/*} == "$tmp" && -n $tmp ]]; then [[ ${f##*/} =~ $png_re ]]
  elif [[ $scope == 1 && $base == "$HOME/.codex" && $f == "$base/"* ]]; then
   rel=${f#"$base"/}
-  [[ $rel =~ $root_re || $rel =~ ^(sessions|archived_sessions|cache|sqlite|dictation-history|memories)/ || $rel == log/codex-tui.log ]]
+  [[ $rel =~ $root_re || $rel =~ $session_re || $rel =~ ^sqlite/codex(-dev)?[.]db$ || $rel == log/codex-tui.log ||
+     $rel =~ ^cache/(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)/[a-f0-9]{16,64}[.]json$ ||
+     $rel =~ ^dictation-history/[a-f0-9]{64}/(metadata[.]json|[0-9]{10}[.]chunk)$ ]]
+ elif [[ $scope == 1 && $f == "$chats/"* ]]; then
+  rel=${f#"$chats"/}
+  [[ $rel =~ $chat_re ]] || return 1
+  local rest=${rel#*/} date=${rel%%/*}
+  local folder="$chats/$date/${rest%%/*}"
+  [[ $PWD/ != "$folder/"* && $script_path != "$folder/"* ]]
  else return 1;fi
 }
 digest(){
@@ -168,10 +187,90 @@ digest(){
  else v=$(sha256sum < "$1") || return 1;fi
  printf '%s' "${v%% *}"
 }
+verify_storage(){
+ local scope=$1 src=$2 p
+ [[ $EUID -ne 0 && -d $HOME && -O $HOME ]] && physical "$HOME" || die 'Cannot verify user home.'
+ for p in "$web" "$logs";do
+  physical "$p" && [[ ! -e $p || ( -d $p && -O $p ) ]] || die "Unsafe storage path: $p"
+ done
+ running && die 'Close Codex and its CLI or check process visibility.'
+ ((scope)) || return 0
+ ! custom_state && physical "$base" && [[ -d $base && -O $base ]] || die 'Cannot verify default Codex home.'
+ physical "$chats" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
+ local needs_db=0
+ for p in "$base"/*.sqlite* "$base"/.*.sqlite* "$base"/*.db* "$base"/.*.db* "$base/sqlite";do
+  if [[ -e $p || -L $p ]];then needs_db=1;fi
+ done
+ if [[ -n $src ]] && grep -Eq '[.](sqlite|db)$' "$src/manifest";then needs_db=1;fi
+ ((needs_db)) || return 0
+ command -v python3 >/dev/null || die 'Cannot verify databases without Python 3 and sqlite3.'
+ python3 -I - "$base" "$src" <<'PY' || die 'Database verification failed.'
+import hashlib, json, os, sqlite3, sys
+from pathlib import Path
+base, source = Path(sys.argv[1]), sys.argv[2]
+profile = {
+ '.codex-global-state.sqlite':[1,'6fc4902af8bbfded4face7659bff9e4e189d3ae8c0fa5ae608d5c12383cf7365'],
+ 'goals_1.sqlite':[0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6'],
+ 'logs_2.sqlite':[0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50'],
+ 'memories_1.sqlite':[0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583'],
+ 'queue_1.sqlite':[0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947'],
+ 'state_5.sqlite':[0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f'],
+ 'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c'],
+ 'turn_metadata_1.sqlite':[4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72'],
+ 'sqlite/codex-dev.db':[34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2'],
+ 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814']
+}
+def inspect(file, name):
+    if name not in profile or file.is_symlink() or not file.is_file() or file.stat().st_nlink != 1 or file.stat().st_uid != os.getuid():
+        sys.exit("Unknown database, link or SQLite sidecar: " + name)
+    db = sqlite3.connect(file.as_uri() + '?mode=ro&immutable=1', uri=True)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.row_factory = sqlite3.Row
+        rows = [dict(r) for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")]
+        digest = hashlib.sha256(json.dumps(rows,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+        if [db.execute("PRAGMA user_version").fetchone()[0],digest] != profile[name] or db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            sys.exit("Unexpected or damaged database: " + name)
+    finally:
+        db.close()
+for f in base.iterdir():
+    if ('.sqlite' in f.name or '.db' in f.name) and f.name != '.sqlite-maintenance.lock':
+        inspect(f, f.name)
+if (base/'sqlite').exists():
+    for f in (base/'sqlite').iterdir():
+        inspect(f, 'sqlite/'+f.name)
+if source:
+    for i, line in enumerate((Path(source)/'manifest').read_text().splitlines()[1:]):
+        path = line.split('\t',1)[1]
+        if path.startswith(str(base)+'/') and path.endswith(('.db','.sqlite')):
+            inspect(Path(source)/(str(i)+'.bin'),str(Path(path).relative_to(base)))
+PY
+}
+if [[ $mode == check ]];then
+ verify_storage 1
+ echo '  Storage verified. Files will be rechecked before changes.'
+ exit 0
+fi
+if [[ $mode == reset || $mode == clean || $mode == auto ]];then verify_storage "$reset";fi
+check_space(){
+ local dest=$1 bytes=$2 count=$3 free reserve required
+ free=$(df -Pk "$dest" | awk 'END{print $4}') || die 'Cannot measure free space.'
+ [[ $free =~ ^[0-9]+$ ]] || die 'Cannot measure free space.'
+ reserve=$(((bytes+19)/20)); ((reserve>=67108864)) || reserve=67108864
+ required=$((bytes+count*65536+reserve)); free=$((free*1024))
+ printf '  Required with reserve: %s bytes, available: %s bytes\n' "$required" "$free"
+ ((free>=required)) || die "Need $((required-free)) more bytes. Nothing changed."
+}
 snapshot(){
- local dir i f hash copy
+ local dir i f hash copy details total=0 dest=$HOME
  ((${#paths[@]})) || return 0
  physical "$vault" || die 'Invalid backup path.'
+ for f in "${paths[@]}";do
+  details=$(meta "$f") || die 'Cannot determine backup size.'
+  ((total+=${details%% *}))
+ done
+ [[ -d $vault ]] && dest=$vault
+ check_space "$dest" "$total" "${#paths[@]}"
  umask 077
  mkdir -p "$vault" && [[ -O $vault ]] && chmod 700 "$vault" || die 'Backup directory unavailable.'
  dir=$(mktemp -d "$vault/$(date +%Y%m%d-%H%M%S)-XXXXXXXX") || die 'Cannot start backup.'
@@ -185,12 +284,14 @@ snapshot(){
   hash=$(digest "$copy") && [[ -n $hash && $hash == "$(digest "$f")" ]] || die 'Backup verification failed. Nothing removed.'
   printf '%s\t%s\n' "$hash" "$f" >> "$dir/pending" || die 'Manifest failed.'
   ((i++))
+  printf '  [Backup %s/%s] %q\n' "$i" "${#paths[@]}" "$f"
  done
+ digest "$dir/pending" > "$dir/manifest.sha256" || die 'Cannot checksum backup.'
  mv "$dir/pending" "$dir/manifest" || die 'Could not commit backup.'
  printf '  Verified backup: %s\n' "$dir"
 }
 restore_snapshot(){
- local sets=() targets=() checks=() extra=() dir f hash i=0 pick q suffix
+ local sets=() targets=() checks=() current=() dir f hash i=0 pick stage
  physical "$vault" && [[ -d $vault && -O $vault ]] || die 'No backup directory.'
  for dir in "$vault"/*; do
   [[ ${dir##*/} =~ ^[0-9]{8}-[0-9]{6}-[a-zA-Z0-9]{8}$ && -f $dir/manifest ]] && physical "$dir/manifest" || continue
@@ -200,6 +301,7 @@ restore_snapshot(){
  printf '  Backup number (Enter cancels) > '; read -r pick
  [[ $pick =~ ^[1-9][0-9]{0,5}$ ]] && ((pick<=${#sets[@]})) || exit 0
  dir=${sets[pick-1]}
+ physical "$dir/manifest.sha256" && [[ -s $dir/manifest.sha256 && $(digest "$dir/manifest") == "$(cat "$dir/manifest.sha256")" ]] || die 'Incomplete or damaged backup.'
  paths=()
  {
   read -r reset
@@ -209,34 +311,42 @@ restore_snapshot(){
    if [[ -e $f ]]; then
     [[ -f $f && -O $f ]] || die "Unsafe destination: $f"
     paths+=("$f")
+    current[i]=$(digest "$f") || die "Cannot verify $f"
    fi
    targets+=("$f");checks+=("$hash");((i++))
   done
  } < "$dir/manifest"
  ((i)) || die 'Empty backup.'
- if ((reset)); then
-  custom_state && die 'Custom database paths detected. Restore manually.'
-  for f in "${targets[@]}"; do
-   [[ $f == *.sqlite || $f == *.db ]] || continue
-   for suffix in -wal -shm -journal; do
-    q="$f$suffix"
-    [[ -f $q ]] || continue
-    grep -Fqx -e "$q" < <(printf '%s\n' "${targets[@]}") && continue
-    paths+=("$q");extra+=("$q")
-   done
-  done
+ verify_storage "$reset" "$dir"
+ printf '  Restore %s files. %s current files will be replaced.\n' "$i" "${#paths[@]}"
+ backup=0
+ if ((${#paths[@]}));then
+  printf '  Back up every file being replaced? [Y/n] (Q cancels) > '
+  read -r answer || exit 0
+  case $answer in
+   y|Y|yes|YES|'') backup=1;;
+   n|N|no|NO) echo '  No backup. Replaced files cannot be recovered.';;
+   *) exit 0;;
+  esac
  fi
- printf '  Restore %s files to original paths. Back up %s current files first.\n  Type RESTORE > ' "$i" "${#paths[@]}"
+ printf '  Type RESTORE > '
  read -r answer; [[ $answer == RESTORE ]] || exit 0
- running && die 'Close Codex first.'
- snapshot
- running && die 'Close Codex first.'
- for q in "${extra[@]}"; do command rm -- "$q" || die 'Sidecar removal failed.'; done
+ verify_storage "$reset" "$dir"
+ ((backup)) && snapshot
+ verify_storage "$reset" "$dir"
  for ((i=0;i<${#targets[@]};i++)); do
   f=${targets[i]}
   allowed "$f" "$reset" && mkdir -p "${f%/*}" || die 'Unsafe destination.'
-  if [[ -e $f ]]; then command rm -- "$f" || die 'Replacement failed.';fi
-  cp -p "$dir/$i.bin" "$f" && [[ $(digest "$f") == "${checks[i]}" ]] || die "Restore incomplete: $f"
+  stage=$(mktemp "$f.restore.XXXXXXXX") || die 'Could not stage restore.'
+  cp -p "$dir/$i.bin" "$stage" && [[ $(digest "$stage") == "${checks[i]}" ]] || die "Staging failed: $f"
+  allowed "$f" "$reset" || die 'Destination changed.'
+  if [[ -n ${current[i]} ]];then
+   [[ -f $f && $(digest "$f") == "${current[i]}" ]] && mv -f "$stage" "$f" || die "Changed destination: $f"
+  else
+   [[ ! -e $f ]] && mv -n "$stage" "$f" && [[ ! -e $stage ]] || die "New destination: $f"
+  fi
+  [[ $(digest "$f") == "${checks[i]}" ]] || die "Restore incomplete: $f"
+  printf '  [Restored %s/%s] %q\n' "$((i+1))" "${#targets[@]}" "$f"
  done
  printf '  Restored and verified %s files.\n' "$i"
 }
@@ -273,9 +383,9 @@ if ((reset)); then
  custom_state && die 'Reset requires default Codex home, SQLite and log paths.'
  if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
  printf '%s  FULL LOCAL RESET | all ages, including CLI and desktop data\n%s' "$y" "$z"
- printf '  Removes CLI and desktop chats, archives, databases, auth.json,\n  browser state, CLI and desktop logs and Codex clipboard PNGs.\n'
+ printf '  Removes CLI and desktop chats, archives, databases, auth.json,\n  browser cache, CLI and desktop logs and Codex clipboard PNGs.\n'
  echo '  Always keeps config.toml.'
- printf '  Keeps projects, worktrees, skills, plugins and personal outputs.\n'
+ printf '  WARNING: Includes previous chat work and FINAL outputs under Documents/Codex.\n  Keeps Git projects, worktrees, skills and plugins.\n'
  reset_file(){
   local path=$1 details bytes mt ino dev uid links ct
   [[ -f $path && ! -L $path && -O $path ]] || return
@@ -288,12 +398,19 @@ if ((reset)); then
  }
  for root in "$base" "$web" "$logs" "$tmp";do printf '  %q\n' "$root";done
  for p in "$base"/* "$base"/.codex-global-state* "$base/log/codex-tui.log" "$tmp"/codex-clipboard-*.png; do reset_file "$p"; done
- for root in "${groups[@]}" "$web" "$logs";do
+ for root in "${groups[@]}" "$web" "$logs" "$chats";do
   [[ $root == /* ]] || root="$base/$root"
   [[ -d $root ]] && physical "$root" || continue
-  while IFS= read -r -d '' p; do reset_file "$p";done < <(find "$root" -name .git -prune -o -type f -print0)
+  scanned=0
+  while IFS= read -r -d '' p; do
+   if [[ $p == SCAN_OK ]];then scanned=1;break;fi
+   if [[ $root == "$base/sessions" || $root == "$base/archived_sessions" ]] && [[ $mode == reset ]] && ! allowed "$p" 1;then die 'Unrecognized session file.';fi
+   reset_file "$p"
+  done < <(find "$root" -name .git -prune -o -type f -print0 && printf 'SCAN_OK\0')
+  ((scanned)) || die "Incomplete scan: $root"
  done
  printf '  %s files / %s\n' "$count" "$(size "$eligible")"
+ echo '  With a local backup, net space recovered is about 0 B.'
  if [[ $mode == dry-run ]]; then
   for ((i=0;i<count;i++)); do printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"; done
   echo '  Simulation complete. Actual change 0 B. No backup created.'
@@ -488,17 +605,17 @@ if [[ $mode == clean || $mode == reset ]]; then
  read -r answer || exit 0
  case $answer in
   Y|y|yes|YES|'') backup=1; action='Back up and remove';;
-  n|N|no|NO) backup=0; action='Permanently remove without backup';;
+  n|N|no|NO) backup=0; action='Permanently remove without backup';echo '  No backup. This removal cannot be undone.';;
   *) echo '  Cancelled.'; exit 0;;
  esac
  word=DELETE; ((reset)) && word=RESET
  printf '  %s %s files? Type %s > ' "$action" "$count" "$word"
  read -r answer
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
- running && die 'Close Codex first.'
- ((backup)) && snapshot
+ verify_storage "$reset"
+ if ((backup));then snapshot;fi
 fi
-running && die 'Codex is running. Cancelled.'
+verify_storage "$reset"
 removed=0; bytes=0
 for ((i=0;i<count;i++)); do
  p=${paths[i]}
@@ -506,7 +623,7 @@ for ((i=0;i<count;i++)); do
  details=$(meta "$p") || continue
  [[ $details == "${stamps[i]}" ]] || continue
  if ((!reset)) && [[ ${p##*/} =~ ^[a-f0-9]{16}_[01]$ ]] && paired "$p"; then continue; fi
- if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); fi
+ if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p";fi
 done
 printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed))"
 ((removed == count)) || exit 2

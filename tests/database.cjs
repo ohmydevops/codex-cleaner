@@ -19,8 +19,8 @@ fs.copyFileSync(file,path.join(backup,'0.bin'))
 fs.writeFileSync(path.join(backup,'manifest.json'), JSON.stringify({Files:[{Path:file}]}))
 const worker = fs.readFileSync('codex-cleaner.ps1','utf8').split("$worker=@'")[1].split("\n'@")[0]
 const input = worker.replace(/const profile=\{[\s\S]*?\n\}/, "const profile={'logs_2.sqlite':[0,'"+hash+"']}")
-function run(action,source=input) {
-  return JSON.parse(execFileSync(process.execPath,['--no-warnings','-',root,backup,action,'30'],{
+function run(action,source=input,snapshot=backup) {
+  return JSON.parse(execFileSync(process.execPath,['--no-warnings','-',root,snapshot,action,'30'],{
     input:source,env:{...process.env,LOCALAPPDATA:path.dirname(root),TEMP:root}
   }))
 }
@@ -33,6 +33,9 @@ fs.unlinkSync(file+'-wal')
 assert.deepEqual(fs.readFileSync(file),fs.readFileSync(path.join(backup,'0.bin')))
 assert.equal(run('compact',test).ok,true)
 assert.equal(run('verify',test).old,0)
+fs.copyFileSync(path.join(backup,'0.bin'),file)
+assert.equal(run('compact',test,'-').ok,true)
+assert.equal(run('verify',test,'-').old,0)
 const after = new DatabaseSync(file,{readOnly:true})
 assert.equal(after.prepare('PRAGMA journal_mode').get().journal_mode,'wal')
 assert.deepEqual(after.prepare('SELECT id FROM logs').all().map(row=>row.id),[2])

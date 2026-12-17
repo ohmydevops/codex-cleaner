@@ -9,7 +9,7 @@
 <text x="856" y="95" text-anchor="end" fill="#65e5ff" font-size="18">LOCAL</text>
 <text x="42" y="140"><tspan fill="#65e8ac">DRY RUN</tspan>   /   Full local reset</text>
 <g fill="#98abc3" font-size="16"><text x="42" y="199">WHAT WOULD BE REMOVED</text><text x="856" y="199" text-anchor="end">ESTIMATED SIZE</text></g>
-<text x="42" y="240">Local chats and archives</text><text x="856" y="240" text-anchor="end">4.10 GB</text>
+<text x="42" y="240">Local chats, archives, work and outputs</text><text x="856" y="240" text-anchor="end">4.10 GB</text>
 <text x="42" y="278">Databases and local sign-in</text><text x="856" y="278" text-anchor="end">1.40 GB</text>
 <text x="42" y="316">Cache, logs and clipboard images</text><text x="856" y="316" text-anchor="end">2.00 GB</text>
 <text x="42" y="358" fill="#65e5ff">Simulating    750 / 1,000 files</text>

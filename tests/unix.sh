@@ -11,7 +11,8 @@ for mock_platform in "$(uname -s)"; do
  mkdir -p "$cache" "$logs" "$TMPDIR" "$CODEX_HOME/sessions" "$CODEX_HOME/worktrees"
  a="$cache/a1b2c3d4a1b2c3d4_0"; b="$logs/codex-desktop-abc.log"
  c="$TMPDIR/codex-clipboard-11111111-2222-3333-4444-555555555555.png"
- chat="$CODEX_HOME/sessions/abc.jsonl"; project="$CODEX_HOME/worktrees/project"
+ mkdir -p "$CODEX_HOME/sessions/2026/01/02"
+ chat="$CODEX_HOME/sessions/2026/01/02/rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-555555555555.jsonl"; project="$CODEX_HOME/worktrees/project"
  fresh="$cache/1111111111111111_0"
  linked="$TMPDIR/codex-clipboard-55555555-2222-3333-4444-555555555555.png"
  pair="$cache/1111111111111111_1"
@@ -26,13 +27,13 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
  bash "$script" dry-run | grep 'Actual change 0 B'
- for mode in auto clean reset restore check; do
+ bash "$script" check
+ echo unrecognized > "$CODEX_HOME/unknown.sqlite"
+ for mode in reset check; do
   if bash "$script" "$mode" </dev/null; then exit 13; fi
  done
+ mv "$CODEX_HOME/unknown.sqlite" "$HOME/bad.sqlite"
  [[ -f $a && -f $chat && ! -d $HOME/.codex-cleaner-backups ]]
- # Exercise the legacy routines on isolated fixtures only.
- sed '/^case \$mode in check|auto|reset|restore|clean)/d' "$script" > "$HOME/fixture.sh"
- script="$HOME/fixture.sh"
  bash "$script" clean --clipboard <<< cancel | grep Cancelled
  [[ -f $a && -f $b && -f $c ]]
  if bash "$script" auto --clipboard 2>/dev/null;then exit 12;fi
@@ -44,7 +45,12 @@ for mock_platform in "$(uname -s)"; do
  [[ ! -e $c && -f $chat && -f $project && -f $fresh ]]
  bash "$script" restore <<< $'1\nRESTORE'
  [[ -f $c && -f $web ]]
- cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/state_5.sqlite"
+ cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/auth.json"
+ old="$HOME/Documents/Codex/2026-01-02/new-chat"
+ mkdir -p "$old/work/repo/.git" "$old/outputs"
+ echo output > "$old/outputs/final.pdf"
+ echo work > "$old/work/a"
+ echo keep > "$old/work/repo/app.js"
  mkdir -p "$CODEX_HOME/skills/mine" "$HOME/Documents/Codex/my-project"
  echo saved > "$cfg"; echo saved > "$db"
  echo keep > "$CODEX_HOME/skills/mine/SKILL.md"
@@ -54,8 +60,11 @@ for mock_platform in "$(uname -s)"; do
  [[ ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
  [[ $(cat "$cfg") == saved ]]
  echo newconfig > "$cfg"
- echo changed > "$db"; echo changed > "$db-wal"
- bash "$script" restore <<< $'2\nRESTORE'
- [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && ! -e $db-wal ]]
+ [[ ! -e $old/work/a && ! -e $old/outputs/final.pdf && -e $old/work/repo/app.js ]]
+ echo changed > "$db"
+ bash "$script" restore <<< $'2\nN\nRESTORE'
+ [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
+ bash "$script" reset <<< $'N\nRESET'
+ [[ ! -e $old/work/a && -e $old/work/repo/app.js ]]
  echo "PASS: $mock_platform fixtures"
 done
