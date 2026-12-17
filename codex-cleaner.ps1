@@ -29,7 +29,7 @@ $color = !$Plain -and !$env:NO_COLOR -and ![Console]::IsOutputRedirected
 function Show-Line([string]$Message,[string]$Tint='Gray'){
  if($color -and $Message -match '^  (.{23})  ([#.]{16})  (.+)$'){
   Write-Host ('  '+$Matches[1]+'  ') -NoNewline -ForegroundColor White
-  Write-Host ($Matches[2].Replace('#',[char]9608).Replace('.',[char]9617)) -NoNewline -ForegroundColor Cyan
+  Write-Host ($Matches[2].Replace('#',[char]9642).Replace('.',[char]183)) -NoNewline -ForegroundColor Cyan
   Write-Host ('  '+$Matches[3]) -ForegroundColor $Tint
  }elseif($color){Write-Host $Message -ForegroundColor $Tint}else{Write-Output $Message}
 }
@@ -37,6 +37,7 @@ if($Mode -eq 'menu'){
  $entry=$MyInvocation.MyCommand.ScriptBlock
  $view='scan'
  while($true){
+  try { Clear-Host } catch { Write-Host '' }
   & $entry -Mode $view -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain
   $view='scan'
   Show-Line ''
@@ -154,7 +155,7 @@ if($Top){
  Show-Line '  Largest sessions  /  read only' Cyan
  foreach($f in ($largest | Sort-Object Length -Descending | Select-Object -First 5)){Show-Line ("  {0,10}  {1}" -f (Format-Size $f.Length),$f.FullName)}
 }
-if($Mode -eq 'scan'){Show-Line '  Next: .\codex-cleaner.ps1 list     Options: .\codex-cleaner.ps1 help' DarkGray;return}
+if($Mode -eq 'scan'){return}
 if($Clipboard){Show-Line '  Pasted images may be referenced by old chats. Review them first.' Yellow}
 if($Mode -ne 'auto'){foreach($f in $plan){Show-Line ("  {0,10}  {1}" -f (Format-Size $f.Length),$f.FullName)}}
 if($Mode -eq 'list' -or !$plan.Count){return}

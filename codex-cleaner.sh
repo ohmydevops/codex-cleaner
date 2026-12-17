@@ -36,11 +36,12 @@ if [[ $mode == menu && ( ! -t 0 || ! -t 1 ) ]]; then mode=scan; fi
 a= b= g= y= d= z=; fill='#'; empty='.'
 if [[ -t 1 && -z $NO_COLOR && $plain == 0 && $TERM != dumb ]]; then
  a=$'\033[96m'; b=$'\033[1m'; g=$'\033[92m'; y=$'\033[93m'; d=$'\033[90m'; z=$'\033[0m'
- fill='█'; empty='░'
+ fill='▪'; empty='·'
 fi
 if [[ $mode == menu ]]; then
  view=scan
  while :; do
+  [[ $TERM == dumb ]] || printf '\033[2J\033[H'
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
   codex_cleaner "$view" "${args[@]}"
   view=scan; flag=protected; ((clip)) && flag=INCLUDED
@@ -169,7 +170,7 @@ if ((top)); then
   done < <(find "$root" -type f -name '*.jsonl' -print0)
  done | sort -rn | head -5 | while read -r n path; do printf '  %10s  %s\n' "$(size "$n")" "$path"; done
 fi
-if [[ $mode == scan ]]; then printf '  Next: bash codex-cleaner.sh list     Options: bash codex-cleaner.sh help\n'; exit 0; fi
+if [[ $mode == scan ]]; then exit 0; fi
 ((clip)) && printf '%s  Pasted images may be referenced by old chats.%s\n' "$y" "$z"
 if [[ $mode != list ]] && ((locked && count)); then die 'Close Codex first.'; fi
 if [[ $mode != auto ]]; then
