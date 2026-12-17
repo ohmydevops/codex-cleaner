@@ -19,7 +19,7 @@ cd codex-cleaner
 bash codex-cleaner.sh
 ```
 
-The menu opens on a read-only scan. Press **2** to toggle the largest five sessions, **3** to change the age threshold, and **4** to review paths. Close Codex before cleanup. Option **5** rescans and prints the current plan. Type **DELETE** to permanently remove eligible files. Any other answer cancels. There is no undo.
+The menu opens on a read-only scan. Press **2** to toggle the largest five sessions, **3** to choose how old files must be for cleanup (10 means older than 10 days), and **4** to review paths. Close Codex before cleanup. Option **5** rescans and prints the current plan. Type **DELETE** to permanently remove eligible files. Any other answer cancels. There is no undo.
 
 | Task | PowerShell | Bash |
 |---|---|---|
@@ -35,7 +35,7 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 
 | Data | Behavior |
 |---|---|
-| Desktop web | Only individual Chromium cache entries matching a 16-digit hex key and suffix `_0` or `_1` in recognized Cache_Data, js or wasm directories. Cookies, indexes, site storage and login data are excluded. |
+| Codex browser data | Only individual Chromium cache entries matching a 16-digit hex key and suffix `_0` or `_1` in recognized Cache_Data, js or wasm directories. Cookies, indexes, site storage and login data are excluded. |
 | Desktop logs | Only matching `codex-desktop-*.log` files in the logs folder or its date hierarchy. |
 | Pasted images | Manual opt-in via **6** or the clipboard flag. Only old `codex-clipboard-<UUID>.png` files in the temp folder. Older conversations may still refer to these files. Save anything important first. |
 | Everything else | Sessions, archived chats, databases, worktrees, settings, generated images, attachments, skills and runtimes have no deletion action. The tool never calls a cloud API. |

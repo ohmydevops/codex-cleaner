@@ -45,12 +45,22 @@ if [[ $mode == menu ]]; then
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
   codex_cleaner "$view" "${args[@]}"
   view=scan; flag=protected; ((clip)) && flag=INCLUDED
-  printf '\n%s  [1] Refresh       [2] Largest chats     [3] Change age\n  [4] Review files  [5] Clean manually    [Q] Quit%s\n' "$b" "$z"
+  unit=days; ((days == 1)) && unit=day
+  printf '\n%s  [1] Refresh       [2] Largest local chats  [3] Files older than %s %s\n  [4] Review files  [5] Clean manually       [Q] Quit%s\n' "$b" "$days" "$unit" "$z"
   printf '%s  [6] Pasted images: %s%s\n  Choose > ' "$y" "$flag" "$z"
   read -r choice || break
   case $choice in
    q|Q|'') break;; 2) top=$((1-top));;
-   3) printf '  Minimum age in days (1-3650) > '; read -r age; valid_days "$age" && days=$age;;
+   3)
+    printf '%s  Enter 10 to consider only files older than 10 days for cleanup.%s\n' "$a" "$z"
+    printf '  Changing this filter does not delete anything.\n'
+    while :; do
+     printf '  Days (1-3650, Enter keeps %s) > ' "$days"
+     read -r age || exit 0
+     [[ -z $age ]] && break
+     if valid_days "$age"; then days=$age; break; fi
+     printf '%s  Enter a whole number from 1 to 3650.%s\n' "$y" "$z"
+    done;;
    4) view=list;; 5) view=clean;; 6) clip=$((1-clip));;
   esac
  done
@@ -111,17 +121,17 @@ candidate(){
  paths[count]=$path; stamps[count]=$details
  ((count++)); ((eligible+=bytes)); ((ready[idx]+=bytes))
 }
-row 'Active chats'; measure "$base/sessions"
-row 'Archived chats'; measure "$base/archived_sessions"
+row 'Local Codex chats'; measure "$base/sessions"
+row 'Archived local chats'; measure "$base/archived_sessions"
 row 'Databases'
 for p in "$base"/*.sqlite "$base"/*.sqlite-* "$base"/.*.sqlite*; do [[ -f $p ]] && measure "$p"; done
 row 'Creative files'
 for p in generated_images attachments visualizations plans; do measure "$base/$p"; done
-row 'Worktrees'; measure "$base/worktrees"
+row 'Git worktrees'; measure "$base/worktrees"
 row 'Other selected data'
 for p in plugins skills packages cache .sandbox-bin; do measure "$base/$p"; done
 row 'Runtimes'; measure "$HOME/.cache/codex-runtimes"
-row 'Desktop web'; webrow=$idx; measure "$web"
+row 'Codex browser data'; webrow=$idx; measure "$web"
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 if [[ -d $web ]] && physical "$web"; then
  while IFS= read -r -d '' p; do
@@ -145,7 +155,9 @@ fi
 for n in "${totals[@]}"; do ((sum+=n)); ((n>max)) && max=$n; done
 line="  ----------------------------------------------------------------"
 printf '\n%s  CODEX  /  CLEANER                            %18s%s\n' "$a" "$(printf %s "$mode" | tr '[:lower:]' '[:upper:]')" "$z"
-printf '%s%s%s\n  %s%s scanned    %s eligible    %s files    %sd+%s\n' "$d" "$line" "$z" "$b" "$(size "$sum")" "$(size "$eligible")" "$count" "$days" "$z"
+printf '%s%s%s\n  %s%s scanned    %s eligible    %s files%s\n' "$d" "$line" "$z" "$b" "$(size "$sum")" "$(size "$eligible")" "$count" "$z"
+unit=days; ((days == 1)) && unit=day
+printf '%s  Only files older than %s %s qualify for cleanup.%s\n' "$a" "$days" "$unit" "$z"
 printf '%s%s\n  CATEGORY                 RELATIVE SIZE         TOTAL     ELIGIBLE%s\n' "$d" "$line" "$z"
 for i in $(for ((j=0;j<=idx;j++)); do echo "${totals[j]} $j"; done | sort -rn | awk '{print $2}'); do
  n=${totals[i]}; ((n || ready[i])) || continue
@@ -156,12 +168,15 @@ for i in $(for ((j=0;j<=idx;j++)); do echo "${totals[j]} $j"; done | sort -rn | 
  for ((j=0;j<16;j++)); do if ((j*max<16*n)); then bar=$bar$fill; else bar=$bar$empty; fi; done
  printf '  %-23s  %s%s%s  %10s  %s%11s%s\n' "${labels[i]}" "$a" "$bar" "$z" "$(size "$n")" "$tone" "$tag" "$z"
 done
-printf '%s%s%s\n%s  Chats, worktrees, settings and projects stay untouched.%s\n' "$d" "$line" "$z" "$a" "$z"
+printf '%s%s%s\n' "$d" "$line" "$z"
+printf '%s  Kept on disk: Codex chat history, archives and app settings.\n' "$a"
+printf '  Project files stay intact, including uncommitted Git changes.%s\n' "$z"
+printf '%s  No connection to ChatGPT or Codex Cloud.%s\n' "$d" "$z"
 locked=0
 if running; then locked=1; printf '%s  Codex open or process check unavailable. Cleanup locked.%s\n' "$y" "$z"; fi
 ((skipped)) && printf '  Skipped links or unreadable roots: %d\n' "$skipped"
 if ((top)); then
- printf '%s  Largest sessions  /  read only%s\n' "$a" "$z"
+ printf '%s  Largest chat files  /  read only%s\n' "$a" "$z"
  for root in "$base/sessions" "$base/archived_sessions"; do
   [[ -d $root ]] && physical "$root" || continue
   while IFS= read -r -d '' p; do

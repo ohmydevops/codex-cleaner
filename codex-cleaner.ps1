@@ -41,15 +41,25 @@ if($Mode -eq 'menu'){
   & $entry -Mode $view -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain
   $view='scan'
   Show-Line ''
-  Show-Line '  [1] Refresh       [2] Largest chats     [3] Change age' White
-  Show-Line '  [4] Review files  [5] Clean manually    [Q] Quit' White
+  $unit=if($Days -eq 1){'day'}else{'days'}
+  Show-Line "  [1] Refresh       [2] Largest local chats  [3] Files older than $Days $unit" White
+  Show-Line '  [4] Review files  [5] Clean manually       [Q] Quit' White
   $flag=if($Clipboard){'INCLUDED'}else{'protected'}
   Show-Line "  [6] Pasted images: $flag" Yellow
   $choice=Read-Host '  Choose'
   if(!$choice -or $choice -eq 'q'){return}
   switch($choice){
    '2' {$Top=!$Top}
-   '3' {$age=Read-Host '  Minimum age in days (1-3650)';if($age -match '^[1-9][0-9]{0,3}$' -and [int]$age -le 3650){$Days=[int]$age}}
+   '3' {
+    Show-Line '  Enter 10 to consider only files older than 10 days for cleanup.' Cyan
+    Show-Line '  Changing this filter does not delete anything.'
+    while($true){
+     $age=Read-Host "  Days (1-3650, Enter keeps $Days)"
+     if(!$age){break}
+     if($age -match '^[1-9][0-9]{0,3}$' -and [int]$age -le 3650){$Days=[int]$age;break}
+     Show-Line '  Enter a whole number from 1 to 3650.' Yellow
+    }
+   }
    '4' {$view='list'}
    '5' {if(Get-Process -Name 'Codex','codex-desktop','codex-app' -ErrorAction SilentlyContinue){Show-Line '  Close Codex before manual cleanup.' Yellow}else{$view='clean'}}
    '6' {$Clipboard=!$Clipboard}
@@ -95,9 +105,9 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($Kind -eq 'home'){
     $first=$sub.Split('\')[0]
     $key=switch($first){
-     'sessions' {'Active chats'}
-     'archived_sessions' {'Archived chats'}
-     'worktrees' {'Worktrees'}
+     'sessions' {'Local Codex chats'}
+     'archived_sessions' {'Archived local chats'}
+     'worktrees' {'Git worktrees'}
      {$_ -in 'generated_images','attachments','visualizations','plans'} {'Creative files'}
      {$_ -match '\.sqlite($|-)'} {'Databases'}
      default {'Other Codex home'}
@@ -116,7 +126,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($Kind -eq 'clip' -and !$match){continue}
    try{$n=$f.Length}catch{$state.Skipped++;continue}
    $usage[$key]+=$n
-   if($Top -and $key -in 'Active chats','Archived chats'){$largest.Add($f)}
+   if($Top -and $key -in 'Local Codex chats','Archived local chats'){$largest.Add($f)}
    if(!$match -or ($Kind -eq 'clip' -and !$Clipboard) -or $f.LastWriteTimeUtc -ge $cut -or $f.CreationTimeUtc -ge $cut){continue}
    $eligible[$key]+=$n
    $plan.Add($f)
@@ -124,7 +134,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
  }
 }
 Add-Tree $base 'Other Codex home' home
-Add-Tree (Join-Path $env:APPDATA 'Codex\web\Codex') 'Desktop web' web
+Add-Tree (Join-Path $env:APPDATA 'Codex\web\Codex') 'Codex browser data' web
 Add-Tree (Join-Path $env:LOCALAPPDATA 'Codex\Logs') 'Desktop logs' logs
 Add-Tree (Join-Path $env:USERPROFILE '.cache\codex-runtimes') 'Runtimes'
 Add-Tree (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex') 'Local tools'
@@ -136,7 +146,9 @@ $rule='  '+('-'*64)
 Show-Line ''
 Show-Line ('  CODEX  /  CLEANER                            {0,18}' -f $Mode.ToUpper()) Cyan
 Show-Line $rule DarkGray
-Show-Line ("  {0} scanned    {1} eligible    {2} files    {3}d+" -f (Format-Size $sum),(Format-Size $ready),$plan.Count,$Days) White
+Show-Line ("  {0} scanned    {1} eligible    {2} files" -f (Format-Size $sum),(Format-Size $ready),$plan.Count) White
+$unit=if($Days -eq 1){'day'}else{'days'}
+Show-Line "  Only files older than $Days $unit qualify for cleanup." Cyan
 Show-Line $rule DarkGray
 Show-Line '  CATEGORY                 RELATIVE SIZE         TOTAL     ELIGIBLE' DarkGray
 foreach($k in ($usage.Keys | Sort-Object { $usage[$_] } -Descending)){
@@ -144,15 +156,17 @@ foreach($k in ($usage.Keys | Sort-Object { $usage[$_] } -Descending)){
  $bar=('#'*$n)+('.'*(16-$n))
  $tag='protected';$tint='Gray'
  if($eligible.ContainsKey($k)){$tag=Format-Size $eligible[$k];$tint='Green'}
- elseif($k -in 'Desktop logs','Desktop web' -or ($k -eq 'Pasted images' -and $Clipboard)){$tag='-'}
+ elseif($k -in 'Desktop logs','Codex browser data' -or ($k -eq 'Pasted images' -and $Clipboard)){$tag='-'}
  Show-Line ('  {0,-23}  {1}  {2,10}  {3,11}' -f $k,$bar,(Format-Size $usage[$k]),$tag) $tint
 }
 Show-Line $rule DarkGray
-Show-Line '  Chats, worktrees, settings and projects stay untouched.' Cyan
+Show-Line '  Kept on disk: Codex chat history, archives and app settings.' Cyan
+Show-Line '  Project files stay intact, including uncommitted Git changes.' Cyan
+Show-Line '  No connection to ChatGPT or Codex Cloud.' DarkGray
 if($open){Show-Line '  Codex appears open. Cleanup is locked.' Yellow}
 if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 if($Top){
- Show-Line '  Largest sessions  /  read only' Cyan
+ Show-Line '  Largest chat files  /  read only' Cyan
  foreach($f in ($largest | Sort-Object Length -Descending | Select-Object -First 5)){Show-Line ("  {0,10}  {1}" -f (Format-Size $f.Length),$f.FullName)}
 }
 if($Mode -eq 'scan'){return}

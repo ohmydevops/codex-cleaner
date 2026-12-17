@@ -6,16 +6,16 @@
 <g font-family="Consolas, Menlo, monospace" font-size="18" fill="#e9f2fb">
 <text x="450" y="31" text-anchor="middle" fill="#a5b8d0" font-size="15">codex-cleaner</text>
 <text x="36" y="94" fill="#65e5ff" font-weight="bold" font-size="23">CODEX / CLEANER</text>
-<text x="862" y="93" text-anchor="end" fill="#a7bacd">4.30 GB scanned · <tspan fill="#65e8ac">315 MB eligible</tspan> · 30d+</text>
+<text x="862" y="93" text-anchor="end" fill="#a7bacd">4.30 GB scanned · <tspan fill="#65e8ac">315 MB eligible</tspan> · 184 files</text>
 <g fill="#889fb9" font-size="15" letter-spacing="1.5"><text x="36" y="153">CATEGORY</text><text x="290" y="153">RELATIVE SIZE</text><text x="666" y="153" text-anchor="end">TOTAL</text><text x="862" y="153" text-anchor="end">ELIGIBLE</text></g>
-<g transform="translate(0 188)"><text x="36">Active chats</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h224" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">2 GB</text><text x="862" text-anchor="end" fill="#a7bacd">protected</text></g>
-<g transform="translate(0 224)"><text x="36">Desktop web</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h140" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">1.2 GB</text><text x="862" text-anchor="end" fill="#65e8ac">300 MB</text></g>
-<g transform="translate(0 260)"><text x="36">Archived chats</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h98" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">800 MB</text><text x="862" text-anchor="end" fill="#a7bacd">protected</text></g>
+<g transform="translate(0 188)"><text x="36">Local Codex chats</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h224" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">2 GB</text><text x="862" text-anchor="end" fill="#a7bacd">protected</text></g>
+<g transform="translate(0 224)"><text x="36">Codex browser data</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h140" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">1.2 GB</text><text x="862" text-anchor="end" fill="#65e8ac">300 MB</text></g>
+<g transform="translate(0 260)"><text x="36">Archived local chats</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h98" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">800 MB</text><text x="862" text-anchor="end" fill="#a7bacd">protected</text></g>
 <g transform="translate(0 296)"><text x="36">Pasted images</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h28" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">250 MB</text><text x="862" text-anchor="end" fill="#a7bacd">protected</text></g>
 <g transform="translate(0 332)"><text x="36">Desktop logs</text><path d="M290 -6h224" stroke="#273951" stroke-width="12" stroke-dasharray="10 4"/><path d="M290 -6h14" stroke="#61d6f5" stroke-width="12" stroke-dasharray="10 4"/><text x="666" text-anchor="end">50 MB</text><text x="862" text-anchor="end" fill="#65e8ac">15 MB</text></g>
 <text x="36" y="397"><tspan fill="#65e5ff">[1]</tspan> Refresh</text>
-<text x="331" y="397"><tspan fill="#65e5ff">[2]</tspan> Largest chats</text>
-<text x="626" y="397"><tspan fill="#65e5ff">[3]</tspan> Change age</text>
+<text x="331" y="397"><tspan fill="#65e5ff">[2]</tspan> Largest local chats</text>
+<text x="610" y="397" font-size="16"><tspan fill="#65e5ff">[3]</tspan> Files older than 30 days</text>
 <text x="36" y="428"><tspan fill="#65e5ff">[4]</tspan> Review files</text>
 <text x="331" y="428"><tspan fill="#65e5ff">[5]</tspan> Clean manually</text>
 <text x="626" y="428"><tspan fill="#65e5ff">[Q]</tspan> Quit</text>

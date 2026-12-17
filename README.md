@@ -2,7 +2,7 @@
 
 [راهنمای فارسی](README.fa.md) · [Download ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip) · [Tests](https://github.com/ohmydevops/codex-cleaner/actions)
 
-See what takes up space and clear old Codex cache files and logs. Chats, projects and settings stay untouched.
+Clear old Codex caches and logs. Local Codex conversations, settings, source files and uncommitted changes are protected. The cleaner never connects to ChatGPT or Codex Cloud.
 
 ![Example terminal dashboard](docs/preview.svg)
 
