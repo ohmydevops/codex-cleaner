@@ -1,6 +1,6 @@
 # Codex Cleaner
 
-[راهنمای فارسی](README.fa.md) · [دریافت فایل فشرده](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip) · [نتایج آزمون‌ها](https://github.com/ohmydevops/codex-cleaner/actions)
+[راهنمای فارسی](README.fa.md)
 
 Review old caches and logs, reset local Codex data or restore a backup. Project files, skills and `config.toml` stay in place.
 
