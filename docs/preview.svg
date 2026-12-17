@@ -1,19 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="510" viewBox="0 0 900 510" role="img" aria-labelledby="title">
-<title id="title">Example local reset preview with progress and backup estimate.</title>
-<rect width="900" height="510" rx="18" fill="#0c1522"/>
-<path d="M0 50H900 M40 165H860 M40 381H860" stroke="#304156"/>
-<circle cx="32" cy="25" r="6" fill="#fc786e"/><circle cx="53" cy="25" r="6" fill="#ffcd69"/><circle cx="74" cy="25" r="6" fill="#53d8ac"/>
-<g font-family="Consolas, Menlo, monospace" font-size="20" fill="#e9f2fb">
-<text x="450" y="31" text-anchor="middle" fill="#a5b8d0" font-size="15">codex-cleaner</text>
-<text x="42" y="95" fill="#65e5ff" font-weight="bold" font-size="24">CODEX CLEANER</text>
-<text x="856" y="95" text-anchor="end" fill="#65e5ff" font-size="18">LOCAL</text>
-<text x="42" y="140">FULL LOCAL RESET   /   <tspan fill="#65e8ac">PREVIEW</tspan></text>
-<g fill="#98abc3" font-size="16"><text x="42" y="199">WHAT WOULD BE REMOVED</text><text x="856" y="199" text-anchor="end">ESTIMATED SIZE</text></g>
-<text x="42" y="240">Local chats, archives, work and outputs</text><text x="856" y="240" text-anchor="end">4.10 GB</text>
-<text x="42" y="278">Databases and local state</text><text x="856" y="278" text-anchor="end">1.40 GB</text>
-<text x="42" y="316">Cache, logs and clipboard images</text><text x="856" y="316" text-anchor="end">2.00 GB</text>
-<text x="42" y="358" fill="#65e5ff">Simulating    750 / 1,000 files</text>
-<rect x="520" y="346" width="336" height="10" rx="5" fill="#304156"/><rect x="520" y="346" width="252" height="10" rx="5" fill="#65e5ff"/>
-<text x="42" y="421" fill="#65e8ac">7.50 GB selected    /    No files changed</text>
-<text x="42" y="466" font-size="18" fill="#a5b8d0">Space freed with a local backup ~0 B    /    Without backup up to 7.50 GB</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600" role="img" aria-labelledby="title">
+<title id="title">Windows PowerShell example. Full reset preview, estimated space freed and backup options.</title>
+<rect width="900" height="600" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 144H860 M40 350H860 M40 448H860" stroke="#304156"/>
+<g font-family="Consolas, monospace" font-size="18" fill="#e9f2fb">
+<text x="40" y="31" font-size="16" fill="#a5b8d0">PS &gt; .\codex-cleaner.ps1</text>
+<text x="858" y="31" font-size="16" fill="#a5b8d0" text-anchor="end">Windows PowerShell</text>
+<g fill="#65e5ff" font-weight="bold" font-size="21">
+<text x="40" y="88">CODEX CLEANER</text><text x="858" y="88" text-anchor="end">FULL RESET PREVIEW</text>
+</g>
+<text x="40" y="122">9.10 GB in scanned folders</text><text x="858" y="122" text-anchor="end">85 GB free on C:\</text>
+<text x="40" y="177" font-weight="bold">WHAT RESET WOULD DELETE</text><text x="858" y="177" text-anchor="end">1000 files   7.5 GB</text>
+<g fill="#c6d9eb">
+<text x="40" y="211">Chats and archives</text><text x="40" y="241">Databases and app data</text>
+<text x="40" y="271">Pasted images (Temp)</text><text x="40" y="301">Chat work and outputs</text><text x="40" y="331">Cache and logs</text>
+</g>
+<path d="M365 205h288 M365 235h288 M365 265h288 M365 295h288 M365 325h288" stroke="#304156" stroke-width="9" stroke-dasharray="11 7"/>
+<path d="M365 205h288 M365 235h126 M365 265h90 M365 295h72 M365 325h54" stroke="#65e5ff" stroke-width="9" stroke-dasharray="11 7"/>
+<g text-anchor="end">
+<text x="858" y="211">3.5 GB</text><text x="858" y="241">1.4 GB</text><text x="858" y="271">1 GB</text><text x="858" y="301">900 MB</text><text x="858" y="331">700 MB</text>
+</g>
+<text x="40" y="379" fill="#65e5ff">ESTIMATED SPACE FREED</text>
+<text x="40" y="408">With backup on this drive</text><text x="858" y="408" text-anchor="end">About 0 B</text>
+<text x="40" y="434">Without backup</text><text x="858" y="434" text-anchor="end">Up to 7.5 GB</text>
+<g fill="#ffce78" font-size="17">
+<text x="40" y="474">Removes local chats and project links from the sidebar.</text>
+<text x="40" y="496">Deletes past chat work and outputs in Documents\Codex.</text>
+<text x="40" y="518">Deletes auth.json without backup. You may need to sign in again.</text>
+</g>
+<text x="40" y="544" fill="#65e8ac">Preview only. No files changed.</text>
+<text x="40" y="580" fill="#65e5ff" xml:space="preserve">[1] Review full reset   [2] Restore backup   [R] Refresh   [Q] Quit</text>
 </g></svg>

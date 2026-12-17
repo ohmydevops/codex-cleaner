@@ -2,38 +2,30 @@
 
 [راهنمای فارسی](README.fa.md)
 
-Review old caches and logs, reset local Codex data or restore a backup. Git repositories, skills and `config.toml` stay in place.
+Preview a local Codex reset on Windows. See what it would delete and how much space you could free, even while Codex is running.
 
 ![Example terminal dashboard](docs/preview.svg)
 
-### Run with curl
+### Run in Windows PowerShell
 
 > [!WARNING]
-> **Run at your own risk.** These commands execute the latest code from `main`. Review the scripts and back up important files. Without a backup, deletion is permanent.
-
-**Windows · PowerShell**
+> This command runs the latest [PowerShell script](codex-cleaner.ps1) from main. Review it first and save important files outside the chat folders.
 
 ```powershell
 $s = curl.exe -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.ps1 | Out-String
 if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 ```
 
-**macOS / Linux · Bash**
+### Preview, reset or restore
 
-```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$s"
-```
+The preview opens automatically. **R** refreshes it. **Q** quits without making changes.
 
-**1** previews a full reset, even while Codex is open. The chart shows current disk usage. The preview estimates how much space you could free with and without a backup. It skips unverified custom storage.
+- **1 · Review full reset** — Close Codex and its CLI first. Review the updated file count and choose whether to back up. Enter accepts the backup. Only typing `RESET` starts deletion.
+- **2 · Restore backup** — Choose a backup, review the destination paths with **V** and type `RESTORE` to confirm.
 
-Press **Enter** to go back. To continue, close Codex and its CLI, then press **C** to scan again, review the updated totals and choose a backup. Only typing `RESET` starts the reset.
+> [!WARNING]
+> A reset deletes local chats, sidebar links, cached data, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`. It deletes `auth.json` **without a backup**. You may need to sign in again.
 
-**2** restores a backup. **3** opens selective cleanup. **R** refreshes the chart.
+A backup on the same drive usually frees almost no space. **N** skips the backup and makes deletion permanent. Git repositories, `config.toml`, skills and cloud data stay intact.
 
-Full reset clears local chats and sidebar references. It deletes `auth.json` **without backing it up**, even if you choose a backup. You may need to sign in again. A backup on the same drive uses roughly the space you recover.
-
-The tool checks local storage at startup and again before changes. A version update alone does not block cleanup. If verification fails, the affected operation stops and reports why.
-
-**Full reset also removes previous chat files**, including finished deliverables in `Documents/Codex/YYYY-MM-DD/<chat>/work` and `outputs`. Backups default to yes. `N` skips the backup and its space check.
-
-[Advanced options and automation](docs/usage.md)
+[Backup details and advanced commands](docs/usage.md)

@@ -19,7 +19,6 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'Unexpected process check'};if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
-function Get-AppxPackage {param($Name,$ErrorAction) $global:packageChecked=$true}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
  if($null -ne $global:menuKeys){return $global:menuKeys.Dequeue()}
@@ -34,12 +33,11 @@ $env:CODEX_SQLITE_HOME="$root\other"
 if(!(& $tool dry-run -Plain | Select-String 'Partial estimate')){throw 'Custom dry run failed'}
 $env:CODEX_SQLITE_HOME=''
 $global:forbidProbe=$false
-if($global:packageChecked){throw 'Dry run queried the desktop package'}
 foreach($mode in 'auto','check','database','clean','reset'){
  try{& $tool $mode -Plain | Out-Null;throw "Did not block $mode"}catch{if($_.Exception.Message -notlike '*Storage paths differ*'){throw}}
 }
 if(!(Test-Path $a) -or !(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Unexpected change'}
-# Isolate the file operations from the installed package check.
+# Exercise file operations in a synthetic profile.
 $source=[IO.File]::ReadAllText($tool)
 $tool="$root\fixture.ps1"
 [IO.File]::WriteAllText($tool,($source -replace '(?s)function Assert-Profile.*?function Show-Step','function Assert-Profile {}\nfunction Show-Step'.Replace('\n', [Environment]::NewLine)))
@@ -51,15 +49,22 @@ function Test-Menu([string[]]$Keys){
  $global:menuKeys=[Collections.Queue]::new($Keys)
  try{
   $result=(& $menu menu -Plain | Out-String)
-  if($global:menuKeys.Count -or $result -notmatch 'Preview complete' -or $result -match '\[3\] Dry run'){throw 'Unexpected menu flow'}
+  if($global:menuKeys.Count -or $result -notmatch 'Preview only' -or $result -notmatch 'ESTIMATED SPACE FREED' -or
+     $result -notmatch '\[1\] Review full reset' -or $result -notmatch '\[2\] Restore backup' -or
+     $result -match 'Selective cleanup|Toggle|Would remove|\[3\]'){throw 'Unexpected menu flow'}
   return $result
  }finally{$global:menuKeys=$null}
 }
-$result=Test-Menu @('1','c','','q')
+$result=Test-Menu @('q')
+if($result -match 'REVIEW CHANGES' -or $result -notmatch 'Pasted images \(Temp\)'){throw 'Expected automatic preview'}
+if(!(& $tool paths -Plain | Select-String -SimpleMatch 'codex-clipboard-<UUID>.png')){throw 'Missing Temp explanation'}
+$result=Test-Menu @('1','q')
 if($result -notmatch 'still open' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must only allow preview'}
 $global:busy=$false
-if((Test-Menu @('1','','q')) -match 'REVIEW CHANGES'){throw 'Enter must go back'}
-if((Test-Menu @('1','c','q','','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
+if((Test-Menu @('3','','q')) -match 'REVIEW CHANGES'){throw 'Unexpected action'}
+if(([regex]::Matches((Test-Menu @('r','q')),'FULL RESET PREVIEW')).Count -ne 2){throw 'Refresh failed'}
+if((Test-Menu @('1','q','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
+if((Test-Menu @('1','n','','q')) -notmatch 'cannot undo(.|\n)*Cancelled'){throw 'Empty confirmation should cancel'}
 if(!(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Menu preview changed files'}
 $global:busy=$true
 if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}

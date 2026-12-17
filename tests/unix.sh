@@ -28,15 +28,22 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
  bash "$script" dry-run | grep 'Preview complete. No files changed'
  CODEX_SQLITE_HOME="$HOME/custom" bash "$script" dry-run | grep 'Partial estimate'
- bash "$script" check --interactive | grep 'used by these folders'
+ bash "$script" check --interactive | grep 'in scanned folders'
+ bash "$script" paths | grep -F 'codex-clipboard-<UUID>.png'
  # Bypass only the terminal check so CI can supply the menu choices.
  menu=$(sed '/^if .*mode == menu .*mode=scan/d' "$script")
- result=$(bash -c "$menu" cleaner menu --plain <<< $'1\n\nq')
- [[ $result == *'Preview complete'* && $result != *'REVIEW CHANGES'* && $result != *'[3] Dry run'* ]]
- result=$(bash -c "$menu" cleaner menu --plain <<< $'1\nc\nq\n\nq')
- [[ $result == *'Preview complete'*'REVIEW CHANGES'*'Cancelled'* ]]
- result=$(bash -c "ps(){ echo codex; }; $menu" cleaner menu --plain <<< $'1\nc\n\nq')
- [[ $result == *'Preview complete'*'still be open'* && $result != *'REVIEW CHANGES'* ]]
+ result=$(bash -c "$menu" cleaner menu --plain <<< 'q')
+ [[ $result == *'Pasted images (Temp)'*'ESTIMATED SPACE FREED'*'Preview only'*'[1] Review full reset'*'[2] Restore backup'* ]]
+ [[ $result != *'REVIEW CHANGES'* && $result != *'[3]'* && $result != *'Would remove'* ]]
+ result=$(bash -c "$menu" cleaner menu --plain <<< $'3\n\nr\nq')
+ [[ $result == *'FULL RESET PREVIEW'*'FULL RESET PREVIEW'* && $result != *'Toggle'* && $result != *'REVIEW CHANGES'* ]]
+ result=$(bash -c "$menu" cleaner menu --plain <<< $'1\nq\nq')
+ [[ $result == *'Preview only'*'REVIEW CHANGES'*'Cancelled'* ]]
+ result=$(bash -c "$menu" cleaner menu --plain <<< $'1\nn\n\nq')
+ [[ $result == *'cannot be undone'*'Cancelled'* ]]
+ result=$(bash -c "ps(){ echo codex; }; $menu" cleaner menu --plain <<< $'1\nq')
+ [[ $result == *'Preview only'*'still be open'* && $result != *'REVIEW CHANGES'* ]]
+ [[ -f $chat && ! -e $HOME/.codex-cleaner-backups ]]
  bash "$script" check
  echo unrecognized > "$CODEX_HOME/unknown.sqlite"
  for mode in reset check; do

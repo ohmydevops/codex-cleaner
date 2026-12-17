@@ -2,9 +2,9 @@
 
 Startup automatically checks storage. `check` repeats the reset check. Close Codex and its CLI before making changes. No exact desktop or CLI release is required. Routine cache and log cleanup checks its own paths. For reset, the tool checks the schemas of the Codex databases it finds. Unknown databases, SQLite sidecars or an unsupported schema block reset. Do not remove sidecars manually. Windows uses Node.js with `node:sqlite` and macOS/Linux use Python 3 with `sqlite3` for database verification. A restore requires a verified manifest and valid destination paths.
 
-**1** previews the full reset with Codex open or closed. Press **Enter** to return without changes. Close Codex and its CLI and press **C** to recheck the files and review the backup options. If Codex is still running, you can retry in place. Type `RESET` to confirm deletion. The standalone `dry-run` command lists the files without offering to delete them.
+The menu opens with a read-only preview. **R** refreshes it and **Q** quits. Close Codex and its CLI, then choose **1** to rescan, review the reset and choose a backup. Only `RESET` starts deletion. **2** opens backup restore. The standalone `dry-run` command lists each path without prompting for changes.
 
-**2** restores a backup. **3** opens selective cleanup. **R** refreshes the chart. The chart shows current usage. The preview estimates the space you could free. Estimates use logical sizes. Keeping the backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+The first line reports usage across scanned folders. The bars show only reset targets. Estimates use logical file sizes. A backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
 
 The Windows `database` command offers a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. Chat and project databases stay intact.
 
@@ -29,9 +29,7 @@ cd codex-cleaner
 bash codex-cleaner.sh
 ```
 
-Selective cleanup starts with browser cache, code cache and desktop logs over 30 days old. Toggle groups with **1–4**, select all four with **A**, restore defaults with **D** or refresh with Enter. **T** changes the age, **V** pages through the plan and **C** starts manual cleanup. Close the app and CLI first. **Q** returns home.
-
-**M** opens disk usage and storage paths. On Windows it also offers diagnostic log compaction. You can run `scan --top`, `paths`, `restore` and `reset` directly (PowerShell uses `-Top`).
+Routine cleanup remains available from the command line. It defaults to browser cache, code cache and desktop logs over 30 days old. Use `paths` to see storage locations, `scan` to see disk usage and `list` to review files. The temporary directory entry only covers Codex clipboard PNGs.
 
 | Task | PowerShell | Bash |
 |---|---|---|
@@ -49,7 +47,7 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 |---|---|
 | Codex browser data | Only individual Chromium cache entries matching a 16-digit hex key and suffix `_0` or `_1` in recognized Cache_Data, js or wasm directories. Cookies, indexes, site storage and login data are excluded. |
 | Desktop logs | Only matching `codex-desktop-*.log` files in the logs folder or its date hierarchy. |
-| Pasted images | Manual opt-in via **4** or the clipboard flag. Only old `codex-clipboard-<UUID>.png` files in the temp folder. Known local filename matches are kept. Unreadable or compressed sessions block image cleanup. Other references can be missed. Save anything important first. |
+| Pasted images | Manual opt-in via the clipboard flag. Only old `codex-clipboard-<UUID>.png` files in the temp folder. Known local filename matches are kept. Unreadable or compressed sessions block image cleanup. Other references can be missed. Save anything important first. |
 | Everything else | Sessions, archived chats, databases, worktrees, settings, generated images, attachments, skills and runtimes have no deletion action. The tool never calls a cloud API. |
 
 **Scheduled use** · Preview with `list` first. The optional `auto` command permanently removes eligible cache entries and logs **without confirmation**. It requires at least 30 days and rejects the clipboard flag. Use your own scheduler with an absolute path, for example `powershell.exe -NoProfile -File "C:\Tools\codex-cleaner.ps1" auto -Days 60` or `/bin/bash "$HOME/tools/codex-cleaner.sh" auto --days 60`. No task is installed automatically.
@@ -57,11 +55,11 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 ## Backup and local reset
 
 - Manual cleanup and reset ask about backup first. Enter accepts the default **yes**. Free space must cover the selected bytes, 64 KiB per file and the larger of 5% or 64 MiB. If space is unknown or insufficient, the operation stops. `N` skips backup and its space check. The tool cannot undo unbacked changes. Working space for copying restored files or compacting SQLite can still be required. Confirm with `DELETE` for routine cleanup or `RESET` for local reset. Keep the app, CLI and related processes closed. Unattended `auto` has no prompts or backup.
-- **Reset ignores age and selection.** It removes recognized local session files, archives, SQLite databases, app preferences, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. The sidebar can lose project references. OS keychain credentials and remote data are outside scope.
+- **Reset includes files of all ages.** It removes recognized local session files, archives, SQLite databases, app preferences, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. The sidebar can lose project references. OS keychain credentials and remote data are outside scope.
 - **Sign-in** · Full reset deletes `auth.json` without a backup. Routine cleanup leaves it alone. Restore ignores this file in older backups, which may still contain credentials.
 - **Full reset includes work files and final deliverables** inside `Documents/Codex/YYYY-MM-DD/<chat>/{work,outputs}`. It skips the chat containing the working directory or script. Git repositories, worktrees, skills, plugins, Codex image and attachment folders, installed tools and `config.toml` are excluded. This is a local state reset, not an uninstall. Custom storage settings can block it.
 - A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats and sensitive files in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.
-- **M → 3** lists backups. Choose one and type `RESTORE`. The tool verifies files, offers to back up conflicts and restores the recorded paths. Keep the same account and storage layout. This is a file restore, not an atomic rollback. New unrelated files remain. Temporary files, locks or version changes can affect results.
+- **2** lists backups. Choose one and type `RESTORE`. The tool verifies files, offers to back up conflicts and restores the recorded paths. Keep the same account and storage layout. This is a file restore, not an atomic rollback. New unrelated files remain. Temporary files, locks or version changes can affect results.
 
 Each backup is a dated, uncompressed folder. Numbered copies such as `0.bin` map to original paths and SHA-256 digests in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep these files together with `manifest.sha256`. Choose **2** on the home screen and select a backup. At the final prompt, **V** lists every path marked **Create** or **Replace** before you confirm with `RESTORE`.
 
