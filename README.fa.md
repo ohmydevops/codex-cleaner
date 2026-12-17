@@ -2,7 +2,26 @@
 
 این ابزار با شِل خود سیستم اجرا می‌شود. بدون نصب پکیج، حجم پوشه‌های منتخب کدکس را نشان می‌دهد و امکان پاک‌کردن فایل‌های قدیمی کش و لاگ را فراهم می‌کند. همهٔ عملیات محلی است.
 
-## اجرا
+> [!WARNING]
+> **این ابزار را با مسئولیت شخصی خودتان اجرا کنید.** حذف فایل‌ها دائمی است. ابتدا از اطلاعات مهم بکاپ بگیرید، کد را بخوانید و قبل از تأیید، مسیر تک‌تک فایل‌ها را بررسی کنید. حالت اختیاری `auto` بدون تأیید فایل‌ها را حذف می‌کند.
+
+## اجرای مستقیم با curl
+
+دستورهای زیر [نسخهٔ مشخصی از کد](https://github.com/ohmydevops/codex-cleaner/tree/fa51f6f2db6f400c7cb5c375f6621843f025b27a) را دانلود و در حافظه اجرا می‌کنند. ابتدا منوی تعاملی با گزارش فقط‌خواندنی باز می‌شود. از ترمینال عادی استفاده کنید تا بتوانید با صفحه‌کلید گزینه‌ها را انتخاب کنید.
+
+**Windows · PowerShell**
+
+```powershell
+$code = curl.exe -fsSL "https://raw.githubusercontent.com/ohmydevops/codex-cleaner/fa51f6f2db6f400c7cb5c375f6621843f025b27a/codex-cleaner.ps1" | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($code)) }
+```
+
+**macOS / Linux · Bash**
+
+```bash
+code=$(curl -fsSL "https://raw.githubusercontent.com/ohmydevops/codex-cleaner/fa51f6f2db6f400c7cb5c375f6621843f025b27a/codex-cleaner.sh") && bash -c "$code"
+```
+
+## دانلود و اجرای محلی
 
 [فایل ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip) را از حالت فشرده خارج کنید. ترمینال را در پوشهٔ اسکریپت‌ها با حساب عادی خود باز کنید.
 

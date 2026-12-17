@@ -23,7 +23,26 @@ A local disk dashboard for Codex. Find large conversations, review old desktop c
 
 *Illustrative data. Bars compare each category with the largest one.*
 
-## Quick start
+> [!WARNING]
+> **Run at your own risk.** Deletions are permanent. Back up important files, inspect the source and review the exact paths before confirming. The optional `auto` command skips confirmation.
+
+## Run directly with curl
+
+These commands download and execute [a pinned revision](https://github.com/ohmydevops/codex-cleaner/tree/fa51f6f2db6f400c7cb5c375f6621843f025b27a) in memory. They open the interactive menu with a read-only scan. Review the script before running it. Use a regular terminal so the menu can read your keyboard.
+
+**Windows · PowerShell**
+
+```powershell
+$code = curl.exe -fsSL "https://raw.githubusercontent.com/ohmydevops/codex-cleaner/fa51f6f2db6f400c7cb5c375f6621843f025b27a/codex-cleaner.ps1" | Out-String; if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($code)) }
+```
+
+**macOS / Linux · Bash**
+
+```bash
+code=$(curl -fsSL "https://raw.githubusercontent.com/ohmydevops/codex-cleaner/fa51f6f2db6f400c7cb5c375f6621843f025b27a/codex-cleaner.sh") && bash -c "$code"
+```
+
+## Download and run locally
 
 [Download ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Use your regular user account. You can also clone the repository.
 
