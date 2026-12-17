@@ -25,6 +25,14 @@ for mock_platform in "$(uname -s)"; do
  bash -c "$(cat "$script")" codex-cleaner scan --plain | grep '3 files'
  bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
+ bash "$script" dry-run | grep 'Actual change 0 B'
+ for mode in auto clean reset restore check; do
+  if bash "$script" "$mode" </dev/null; then exit 13; fi
+ done
+ [[ -f $a && -f $chat && ! -d $HOME/.codex-cleaner-backups ]]
+ # Exercise the legacy routines on isolated fixtures only.
+ sed '/^case \$mode in check|auto|reset|restore|clean)/d' "$script" > "$HOME/fixture.sh"
+ script="$HOME/fixture.sh"
  bash "$script" clean --clipboard <<< cancel | grep Cancelled
  [[ -f $a && -f $b && -f $c ]]
  if bash "$script" auto --clipboard 2>/dev/null;then exit 12;fi

@@ -6,7 +6,7 @@ $env:USERPROFILE=$root;$env:CODEX_HOME="$root\.codex";$env:TEMP="$root\Temp";$en
 $cache="$env:APPDATA\Codex\web\Codex\Default\Code Cache\js"
 $logs="$env:LOCALAPPDATA\Codex\Logs"
 $project="$root\.codex\worktrees\project"
-$chat="$root\.codex\sessions\test.jsonl"
+$chat="$root\.codex\sessions\2026\01\02\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-555555555555.jsonl"
 $a="$cache\aaaaaaaaaaaaaaaa_0"; $b="$logs\codex-desktop-abc.log"
 $c="$env:TEMP\codex-clipboard-11111111-2222-3333-4444-555555555555.png"
 $fresh="$cache\bbbbbbbbbbbbbbbb_0"
@@ -18,12 +18,21 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
  if($p -ne $fresh){$file=Get-Item -LiteralPath $p;$file.CreationTimeUtc=[datetime]::UtcNow.AddDays(-50);$file.LastWriteTimeUtc=$file.CreationTimeUtc}
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
-function Get-Process {param($Name,$ErrorAction) if($global:busy){'Codex'}}
+function Get-Process {param($Name,$ErrorAction) if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
 function Read-Host {param($Prompt)
  if($Prompt -like '*Back up every*'){return 'y'}
  if($Prompt -like '*Backup number*'){return '1'}
  $global:answer
 }
+if(!(& $tool dry-run -Plain | Select-String 'Actual change 0 B')){throw 'Dry run failed'}
+foreach($mode in 'auto','check','database','clean','reset'){
+ try{& $tool $mode -Plain | Out-Null;throw "Did not block $mode"}catch{if($_.Exception.Message -notlike '*Storage paths differ*'){throw}}
+}
+if(!(Test-Path $a) -or !(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Unexpected change'}
+# Isolate the file operations from the installed package check.
+$source=[IO.File]::ReadAllText($tool)
+$tool="$root\fixture.ps1"
+[IO.File]::WriteAllText($tool,($source -replace '(?s)function Assert-Profile.*?function Show-Step','function Assert-Profile {}\nfunction Show-Step'.Replace('\n', [Environment]::NewLine)))
 $global:busy=$true
 if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}
 if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){throw 'Code filter failed'}
@@ -60,4 +69,13 @@ $global:answer='RESTORE'
 & $tool restore -Plain
 if([IO.File]::ReadAllText($cfg) -ne 'new config'){throw 'Config changed in restore'}
 if([IO.File]::ReadAllText($db) -ne 'saved' -or !(Test-Path $chat) -or (Test-Path "$db-wal")){throw 'Reset restore failed'}
+$latest=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+$manifest=Join-Path $latest.FullName 'manifest.json'
+$original=[IO.File]::ReadAllText($manifest)
+[IO.File]::WriteAllText($manifest,'{}')
+try{& $tool restore -Plain;throw 'Accepted broken manifest'}catch{if($_.Exception.Message -notlike '*incompatible backup*'){throw}}
+[IO.File]::WriteAllText($manifest,$original)
+[IO.File]::WriteAllText((Join-Path $latest.FullName '0.bin'),'damaged')
+try{& $tool restore -Plain;throw 'Accepted broken file'}catch{if($_.Exception.Message -notlike '*damaged backup*'){throw}}
+if([IO.File]::ReadAllText($db) -ne 'saved'){throw 'Changed DB on failed restore'}
 'PASS'

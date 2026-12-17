@@ -1,7 +1,7 @@
 # Codex Cleaner | Windows PowerShell 5.1+ | no modules required
 [CmdletBinding()]
 param(
- [ValidateSet('scan','list','clean','auto','help','menu','panel','reset','restore','paths')][string]$Mode='menu',
+ [ValidateSet('scan','list','clean','auto','help','menu','panel','reset','restore','paths','check','database','dry-run')][string]$Mode='menu',
  [ValidateRange(1,3650)][int]$Days=30,
  [switch]$Interactive, [switch]$NoWeb, [switch]$NoCode, [switch]$NoLogs,
  [switch]$Clipboard, [switch]$Top, [switch]$Plain
@@ -18,6 +18,9 @@ if ($Mode -eq 'help') {
   clean   Preview, then type DELETE to remove those files permanently
   auto    Unattended cache + desktop logs only, minimum age 30 days
   paths   Show detected storage locations
+  dry-run Simulate a full reset without writing files
+  check   Verify supported versions and SQLite layout
+  database  Compact diagnostic logs after backup
   reset   Reset local Codex data after a separate confirmation
   restore Verify a backup and restore its original paths
   -NoWeb      Skip browser cache
@@ -40,57 +43,6 @@ function Show-Line([string]$Message,[string]$Tint='Gray'){
   Write-Host ('  '+$Matches[3]) -ForegroundColor $Tint
  }elseif($color){Write-Host $Message -ForegroundColor $Tint}else{Write-Output $Message}
 }
-if($Mode -eq 'menu'){
- $entry=$MyInvocation.MyCommand.ScriptBlock
- $view='panel'
- while($true){
-  try{Clear-Host}catch{Write-Host ''}
-  try{
-   & $entry -Mode $view -NoWeb:$NoWeb -NoCode:$NoCode -NoLogs:$NoLogs -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain -Interactive
-  }catch{Show-Line $_.Exception.Message Yellow}
-  if($view -ne 'panel'){$Top=$false;[void](Read-Host '  Press Enter to return');$view='panel';continue}
-  Show-Line ''
-  Show-Line '  [T] Set days     [A] Select all     [D] Defaults' Gray
-  Show-Line '  [V] View files   [C] Clean          [M] More     [Q] Quit' Cyan
-  $choice=Read-Host '  Choose'
-  switch($choice){
-   'q' {return}
-   '1' {$NoWeb=!$NoWeb}
-   '2' {$NoCode=!$NoCode}
-   '3' {$NoLogs=!$NoLogs}
-   '4' {$Clipboard=!$Clipboard}
-   'a' {$NoWeb=$false;$NoCode=$false;$NoLogs=$false;$Clipboard=$true}
-   'd' {$NoWeb=$false;$NoCode=$false;$NoLogs=$false;$Clipboard=$false;$Days=30}
-   'v' {$view='list'}
-   'c' {$view='clean'}
-   'm' {
-    try{Clear-Host}catch{}
-    Show-Line '  CODEX CLEANER   /   More' Cyan
-    Show-Line ''
-    Show-Line '  [1] Disk usage and largest local chats'
-    Show-Line '  [2] Storage paths'
-    Show-Line '  [3] Restore a local backup'
-    Show-Line '  [4] Reset local data (includes chats and sign-in)' Yellow
-    Show-Line ''
-    switch(Read-Host '  Choose or press Enter to go back'){
-     '1' {$view='scan';$Top=$true}
-     '2' {$view='paths'}
-     '3' {$view='restore'}
-     '4' {$view='reset'}
-    }
-   }
-   't' {
-    Show-Line '  Enter 10 to include only files older than 10 days.' Cyan
-    while($true){
-     $age=Read-Host "  Days (1-3650, Enter keeps $Days)"
-     if(!$age){break}
-     if($age -match '^[1-9][0-9]{0,3}$' -and [int]$age -le 3650){$Days=[int]$age;break}
-     Show-Line '  Enter a whole number from 1 to 3650.' Yellow
-    }
-   }
-  }
- }
-}
 function Format-Size([double]$Value){
  $u=0
  while($Value -ge 1000 -and $u -lt 4){$u++; $Value/=1000}
@@ -106,7 +58,7 @@ function Test-Physical([string]$Path){
   return $true
  }catch{return $false}
 }
-function Test-Open {return [bool](Get-Process -Name 'Codex','codex-desktop','codex-app' -ErrorAction SilentlyContinue)}
+function Test-Open {return [bool](Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'Codex','codex-desktop','codex-app','codex-app-server'})}
 $base=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path $env:USERPROFILE '.codex'}
 $web=Join-Path $env:APPDATA 'Codex\web\Codex'
 $logs=Join-Path $env:LOCALAPPDATA 'Codex\Logs'
@@ -126,15 +78,170 @@ function Test-Target([string]$Path,[bool]$Full){
   $dir=[IO.Path]::GetDirectoryName($dir)
  }
  if($Path.StartsWith($web+'\',[StringComparison]::OrdinalIgnoreCase)){
-  return $Full -or $Path.Substring($web.Length+1) -match '^(Default\\(Partitions\\[a-z0-9%._-]+\\)?)?(Cache\\Cache_Data|Code Cache\\(js|wasm))\\[a-f0-9]{16}_[01]$'
+  return $Path.Substring($web.Length+1) -match '^(Default\\(Partitions\\[a-z0-9%._-]+\\)?)?(Cache\\Cache_Data|Code Cache\\(js|wasm))\\[a-f0-9]{16}_[01]$'
  }
  if($Path.StartsWith($logs+'\',[StringComparison]::OrdinalIgnoreCase)){return $Path.Substring($logs.Length+1) -match '^(\d{4}\\\d{2}\\\d{2}\\)?codex-desktop-[a-z0-9-]+\.log$'}
- if($env:TEMP -and [IO.Path]::GetDirectoryName($Path) -eq $env:TEMP){return [IO.Path]::GetFileName($Path) -match '^codex-clipboard-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.png$'}
+ if($env:TEMP -and [IO.Path]::GetDirectoryName($Path) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')){return [IO.Path]::GetFileName($Path) -match '^codex-clipboard-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.png$'}
  if($Full -and $base -eq $defaultHome -and $Path.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase)){
   $rel=$Path.Substring($base.Length+1)
-  return ($rel -eq 'log\codex-tui.log' -or $rel -match $rootFiles -or ($rel.Contains('\') -and $rel.Split('\')[0] -in $groups))
+  if($rel -match '^(sessions|archived_sessions)\\'){return $rel -match '^(sessions\\\d{4}\\\d{2}\\\d{2}|archived_sessions)\\rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-[a-f0-9-]{36}\.jsonl(\.zst)?$'}
+  if($rel -match '^sqlite\\'){return $rel -match '^sqlite\\codex(-dev)?\.db$'}
+  if($rel -match '^cache\\computer-use\\computer-use-app-catalog\\[a-f0-9-]{36}\\(shell-apps|user-assist)\.json$'){return $true}
+  if($rel -match '^cache\\'){return $rel -match '^cache\\(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)\\([a-f0-9]{16,64}|shell-apps|user-assist)\.json$'}
+  if($rel -match '^dictation-history\\'){return $rel -match '^dictation-history\\[a-f0-9]{64}\\(metadata\.json|\d{10}\.chunk)$'}
+  return ($rel -eq 'log\codex-tui.log' -or $rel -match $rootFiles)
  }
  return $false
+}
+$profileId='Windows MSIX 26.1212.5555.0 | CLI 0.165.0 | SQLite v1 (10 DBs)'
+function Assert-Profile([string]$Snapshot='-', [string]$Action='check'){
+ if($custom -or $env:USERPROFILE -ne [Environment]::GetFolderPath('UserProfile') -or
+    $env:APPDATA -ne [Environment]::GetFolderPath('ApplicationData') -or
+    $env:LOCALAPPDATA -ne [Environment]::GetFolderPath('LocalApplicationData') -or
+
+    !(Test-Physical $base) -or !(Test-Physical $web) -or !(Test-Physical $logs) -or !(Test-Physical $env:TEMP)){
+  throw 'Storage paths differ from the supported Windows layout.'
+ }
+ $app=& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command 'Get-AppxPackage OpenAI.Codex -ErrorAction Stop | ForEach-Object { $_.PackageFamilyName + "/" + $_.Version }'
+ if($LASTEXITCODE -ne 0 -or @($app).Count -ne 1 -or $app -cne 'OpenAI.Codex_2p2nqsd0c76g0/26.1212.5555.0'){throw "Unsupported desktop package [$app]"}
+ $cli=Get-Command codex.cmd -CommandType Application -ErrorAction Stop
+ $pkg=Get-Content -Raw -LiteralPath (Join-Path (Split-Path $cli.Source) 'node_modules\@openai\codex\package.json') | ConvertFrom-Json
+ if($pkg.name -cne '@openai/codex' -or $pkg.version -cne '0.165.0'){throw "Unsupported npm CLI [$($pkg.version)]"}
+ $daemon=Get-Item -LiteralPath "$base\packages\app-server-daemon\current"
+ if(@($daemon.Target)[0] -ne "$base\packages\app-server-daemon\releases\0.165.0-x86_64-pc-windows-msvc"){throw 'Unexpected daemon version.'}
+ $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+ $worker=@'
+const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto')
+const {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url')
+const [root,snapshot,action,days]=process.argv.slice(2)
+const profile={
+ '.codex-global-state.sqlite':[1,'6fc4902af8bbfded4face7659bff9e4e189d3ae8c0fa5ae608d5c12383cf7365'],
+ 'goals_1.sqlite':[0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6'],
+ 'logs_2.sqlite':[0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50'],
+ 'memories_1.sqlite':[0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583'],
+ 'queue_1.sqlite':[0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947'],
+ 'state_5.sqlite':[0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f'],
+ 'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c'],
+ 'turn_metadata_1.sqlite':[4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72'],
+ 'sqlite/codex-dev.db':[34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2'],
+ 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814']
+}
+function ensure(ok,msg){if(!ok) throw Error(msg)}
+function value(db,sql,...args){return Object.values(db.prepare(sql).get(...args))[0]}
+function verify(db,name){
+ db.exec('PRAGMA trusted_schema=OFF')
+ const rows=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all()
+ const hash=crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+ const [version,expected]=profile[name]
+ ensure(value(db,'PRAGMA user_version')===version && hash===expected,'Unexpected SQLite schema in '+name)
+}
+function inspect(file,name){
+ const st=fs.lstatSync(file)
+ ensure(st.isFile() && st.nlink===1,'Linked database '+name)
+ const db=new DatabaseSync(pathToFileURL(file).href+'?immutable=1',{readOnly:true})
+ try{
+  verify(db,name)
+  if(action!=='check')ensure(value(db,'PRAGMA quick_check')==='ok','Damaged '+name)
+  if(name==='logs_2.sqlite'){
+   ensure(!value(db,"SELECT count(*) FROM logs WHERE typeof(ts)!='integer' OR ts<=0 OR ts>unixepoch()+86400"),'Unexpected log timestamps')
+   return {old:value(db,'SELECT count(*) FROM logs WHERE ts < ?',cutoff),free:value(db,'PRAGMA freelist_count')*value(db,'PRAGMA page_size')}
+  }
+ }finally{db.close()}
+}
+const cutoff=Math.floor(Date.now()/1000)-Number(days)*86400
+function check(){
+ ensure(fs.realpathSync.native(process.env.TEMP).toLowerCase()===path.join(process.env.LOCALAPPDATA,'Temp').toLowerCase(),'Unexpected temp directory')
+ ensure(Number(process.versions.node.split('.')[0])>=24,'Node.js 24+ required')
+ const saved=new Map()
+ if(snapshot!=='-'){
+  const m=JSON.parse(fs.readFileSync(path.join(snapshot,'manifest.json'),'utf8'))
+  m.Files.forEach((f,i)=>{
+   const rel=path.relative(root,f.Path).split(path.sep).join('/')
+   if(!/\.(sqlite|db)(-|$)/i.test(rel))return
+   ensure(Object.hasOwn(profile,rel),'Unexpected backup database '+rel)
+   inspect(path.join(snapshot,i+'.bin'),rel)
+   saved.set(rel,true)
+  })
+ }
+ const dirs='.sandbox .sandbox-bin .sandbox-secrets .tmp app-server-control app-server-daemon archived_sessions attachments browser cache computer-use dictation-history generated_images node_repl packages pets plans plugins project-metadata-locks rules sessions skills sqlite thread-writer-locks tmp tui-thread-reference-capabilities vendor_imports visualizations worktrees log'.split(' ')
+ const files='.codex-global-state.json .codex-global-state.json.bak .sandbox_migration .sqlite-maintenance.lock auth.json auth.json.lock auth.lock cap_sid config.toml history.jsonl installation_id models_cache.json realtime-voice-continuity.json session_index.jsonl session_index.jsonl.lock transcription-history.jsonl version.json'.split(' ')
+ let report
+ for(const prefix of ['','sqlite/']){
+  const dir=path.join(root,prefix)
+  ensure(fs.lstatSync(dir).isDirectory(),'Missing or linked database directory')
+  for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+   const n=entry.name, rel=prefix+n
+   if(!prefix && entry.isDirectory() && dirs.includes(n))continue
+   ensure(entry.isFile(),'Unexpected directory or link '+rel)
+   if(!prefix && (files.includes(n)||/^(config\.toml\.backup-.+|\.codex-provisioning-[a-f0-9]{16}\.guard|\.\.codex-global-state\.json\.tmp-[\da-f-]+)$/.test(n)))continue
+   ensure(Object.hasOwn(profile,rel),'Unknown file or SQLite sidecar '+rel+' (close Codex)')
+  }
+ }
+ for(const name of Object.keys(profile)){
+  const file=path.join(root,name)
+  if(!fs.existsSync(file) && saved.has(name))continue
+  const result=inspect(file,name)
+  if(result)report=result
+ }
+ return report
+}
+function compact(report){
+ const name='logs_2.sqlite', file=path.join(root,name)
+ const stage=file+'.'+crypto.randomUUID()+'.tmp'
+ const digest=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
+ const original=digest(file)
+ ensure(original===digest(path.join(snapshot,'0.bin')),'Original changed since backup')
+ ensure(report.old || report.free,'No maintenance needed')
+ fs.copyFileSync(file,stage,fs.constants.COPYFILE_EXCL)
+ try{
+  ensure(digest(stage)===original,'Log database changed')
+  const db=new DatabaseSync(stage)
+  try{
+   verify(db,name)
+   const journal=value(db,'PRAGMA journal_mode')
+   ensure(['wal','delete'].includes(journal),'Unexpected journal mode')
+   db.exec('PRAGMA journal_mode=DELETE')
+   const count=value(db,'SELECT count(*) FROM logs')
+   const removed=db.prepare('DELETE FROM logs WHERE ts < ?').run(cutoff).changes
+   ensure(removed===report.old,'Unexpected log count')
+   db.exec('VACUUM')
+   ensure(value(db,'PRAGMA journal_mode='+journal)===journal,'Journal mode changed')
+   verify(db,name)
+   ensure(value(db,'PRAGMA integrity_check')==='ok' && value(db,'SELECT count(*) FROM logs')===count-removed,'Log verification failed')
+  }finally{db.close()}
+  ensure(digest(file)===original && !['-wal','-shm','-journal'].some(s=>fs.existsSync(file+s)),'Log database is busy')
+  fs.renameSync(stage,file)
+ }finally{if(fs.existsSync(stage))fs.unlinkSync(stage)}
+}
+try{
+ const report=check()
+ if(action==='compact')compact(report)
+ console.log(JSON.stringify({ok:true,...report}))
+}catch(e){console.log(JSON.stringify({ok:false,error:e.message}))}
+'@
+ if(Test-Open){throw 'Close Codex and its CLI.'}
+ if($Action -ne 'check'){Write-Host '  Checking database integrity...'}
+ $result=$worker | & $node --no-warnings - $base $Snapshot $Action $Days
+ if($LASTEXITCODE -ne 0 -or !$result){throw 'SQLite verification unavailable. Requires Node.js 24+.'}
+ $status=ConvertFrom-Json -InputObject $result
+ if($status.ok -ne $true){throw "Verification failed. $($status.error)"}
+ if(Test-Open){throw 'Close Codex and its CLI.'}
+ return $status
+}
+function Show-Step($Label,$Index,$Total,$Path){
+ if($Interactive -and ![Console]::IsOutputRedirected){
+  $width=[Math]::Max(20,[Math]::Min(88,[Console]::WindowWidth-2))
+  $line="  $Label  $Index/$Total  $([IO.Path]::GetFileName($Path))"
+  Write-Host ("`r"+$line.PadRight($width).Substring(0,$width)) -NoNewline -ForegroundColor Cyan
+  if($Index -eq $Total){Write-Host ''}
+ }else{Show-Line "  [$Label $Index/$Total] $Path"}
+}
+function Assert-Plan {
+ if($state.Incomplete -or $state.Unsafe){throw 'Incomplete scan. No changes allowed.'}
+ foreach($item in $plan){
+  $f=[IO.FileInfo]::new($item.FullName)
+  if(!(Test-Physical $f.FullName) -or !(Test-Target $f.FullName $reset) -or !$f.Exists -or $f.Length -ne $item.Length -or $f.LastWriteTimeUtc -ne $item.LastWriteTimeUtc -or $f.CreationTimeUtc -ne $item.CreationTimeUtc){throw "File changed or unsafe. $f"}
+ }
 }
 function Get-Digest([string]$Path){
  $algo=[Security.Cryptography.SHA256]::Create()
@@ -157,10 +264,20 @@ function Save-Snapshot($Items,[bool]$Full){
   [IO.File]::Copy($p,$out,$false)
   $digest=Get-Digest $out
   if((Get-Digest $p) -ne $digest){throw 'Backup mismatch. No deletion started.'}
+  Show-Step Backup ($records.Count+1) $Items.Count $p
   $records.Add([ordered]@{Path=$p;Hash=$digest})
  }
- $json=ConvertTo-Json -InputObject ([ordered]@{Version=1;Reset=$Full;Files=$records}) -Depth 5 -Compress
+ $json=ConvertTo-Json -InputObject ([ordered]@{Version=2;Profile=$profileId;Reset=$Full;Files=$records}) -Depth 5 -Compress
  [IO.File]::WriteAllText((Join-Path $dest 'manifest.json'),$json)
+ $saved=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $dest 'manifest.json')))
+ if($saved.Files.Count -ne $records.Count){throw 'Backup manifest incomplete.'}
+ for($j=0;$j -lt $records.Count;$j++){
+  $rec=$saved.Files[$j]
+  if($rec.Path -cne $records[$j].Path -or $rec.Hash -ne (Get-Digest (Join-Path $dest "$j.bin")) -or $rec.Hash -ne (Get-Digest $rec.Path)){throw 'Backup verification failed.'}
+  Show-Step Verified ($j+1) $records.Count $rec.Path
+ }
+ [IO.File]::WriteAllText((Join-Path $dest 'manifest.sha256'),(Get-Digest (Join-Path $dest 'manifest.json')))
+ $script:lastBackup=$dest
  Write-Host "  Verified backup: $dest"
 }
 function Restore-Snapshot {
@@ -171,8 +288,10 @@ function Restore-Snapshot {
  $choice=Read-Host '  Backup number (Enter cancels)'
  if($choice -notmatch '^[1-9]\d{0,6}$' -or [int]$choice -gt $sets.Count){return}
  $dir=$sets[[int]$choice-1].FullName
+ $marker=Join-Path $dir 'manifest.sha256'
+ if(!(Test-Physical $marker) -or [IO.File]::ReadAllText($marker) -ne (Get-Digest (Join-Path $dir 'manifest.json'))){throw 'Incomplete, damaged or incompatible backup.'}
  $m=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $dir 'manifest.json')))
- if($m.Version -ne 1 -or $m.Reset -isnot [bool] -or !$m.Files.Count){throw 'Invalid backup.'}
+ if($m.Version -ne 2 -or $m.Profile -cne $profileId -or $m.Reset -isnot [bool] -or !$m.Files.Count){throw 'Invalid backup.'}
  if($m.Reset -and $custom){throw 'Custom storage paths detected. Restore manually.'}
  $prior=New-Object 'System.Collections.Generic.List[object]'
  $known=@{}
@@ -196,10 +315,14 @@ function Restore-Snapshot {
    if(!$known.ContainsKey($q) -and [IO.File]::Exists($q)){$prior.Add([IO.FileInfo]::new($q));$extra+=$q}
   }
  }
+ $null=Assert-Profile $dir restore
  Write-Host "  Restore $i files to their original locations. Back up $($prior.Count) current files first."
  if((Read-Host '  Type RESTORE to continue') -cne 'RESTORE'){return}
  if(Test-Open){throw 'Close Codex first.'}
+ $null=Assert-Profile $dir restore
  Save-Snapshot $prior $m.Reset
+ $null=Assert-Profile $dir restore
+ for($j=0;$j -lt $m.Files.Count;$j++){if((Get-Digest (Join-Path $dir "$j.bin")) -ne $m.Files[$j].Hash){throw "Backup changed."}}
  if(Test-Open){throw 'Close Codex first.'}
  foreach($q in $extra){[IO.File]::Delete($q)}
  $i=0
@@ -207,12 +330,114 @@ function Restore-Snapshot {
   $p=$file.Path
   $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p))
   if(!(Test-Target $p $m.Reset)){throw "Destination changed: $p"}
-  if([IO.File]::Exists($p)){[IO.File]::Delete($p)}
-  [IO.File]::Copy((Join-Path $dir "$i.bin"),$p,$false)
+  $stage=$p+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+  [IO.File]::Copy((Join-Path $dir "$i.bin"),$stage,$false)
+  try{
+   if((Get-Digest $stage) -ne $file.Hash){throw "Invalid staged copy: $p"}
+   if([IO.File]::Exists($p)){[IO.File]::Replace($stage,$p,($stage+'.old'));[IO.File]::Delete($stage+'.old')}
+   else{[IO.File]::Move($stage,$p)}
+  }finally{if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
   if((Get-Digest $p) -ne $file.Hash){throw "Restore incomplete: $p"}
   $i++
+  Show-Step Restored $i $m.Files.Count $p
  }
  Write-Host "  Restored and verified $i files."
+}
+if($Mode -eq 'menu'){
+ $entry=$MyInvocation.MyCommand.ScriptBlock
+ $view='home'
+ while($true){
+  try{Clear-Host}catch{Write-Host ''}
+  if($view -eq 'home'){
+   Show-Line '  CODEX CLEANER   /   Local data' Cyan
+   Show-Line ''
+   Show-Line '  [1] Preview full reset     [2] Restore backup' White
+   Show-Line '  [3] Dry run                [4] More options     [Q] Quit'
+   Show-Line ''
+   Show-Line '  Keeps projects, worktrees, skills, plugins and config.toml.'
+   Show-Line '  Reset removes local chats and sign-in. Cloud data stays intact.'
+   Show-Line "  Requires $profileId" Cyan
+   try{$null=Assert-Profile;Show-Line '  Layout verified. Review files before confirming.' Green}catch{Show-Line "  LOCKED  $($_.Exception.Message)" Yellow}
+   switch(Read-Host '  Choose'){
+    '1' {$view='reset'}
+    '2' {$view='restore'}
+    '3' {$view='dry-run'}
+    '4' {$view='panel'}
+    'q' {return}
+   }
+   continue
+  }
+  try{
+   & $entry -Mode $view -NoWeb:$NoWeb -NoCode:$NoCode -NoLogs:$NoLogs -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain -Interactive
+  }catch{Show-Line $_.Exception.Message Yellow}
+  if($view -ne 'panel'){$Top=$false;[void](Read-Host '  Press Enter to return');$view='home';continue}
+  Show-Line ''
+  Show-Line '  [T] Set days     [A] Select all     [D] Defaults' Gray
+  Show-Line '  [V] View files   [C] Clean          [M] More     [Q] Back' Cyan
+  $choice=Read-Host '  Choose'
+  switch($choice){
+   'q' {$view='home'}
+   '1' {$NoWeb=!$NoWeb}
+   '2' {$NoCode=!$NoCode}
+   '3' {$NoLogs=!$NoLogs}
+   '4' {$Clipboard=!$Clipboard}
+   'a' {$NoWeb=$false;$NoCode=$false;$NoLogs=$false;$Clipboard=$true}
+   'd' {$NoWeb=$false;$NoCode=$false;$NoLogs=$false;$Clipboard=$false;$Days=30}
+   'v' {$view='list'}
+   'c' {$view='clean'}
+   'm' {
+    try{Clear-Host}catch{}
+    Show-Line '  CODEX CLEANER   /   More' Cyan
+    Show-Line ''
+    Show-Line '  [1] Disk usage and largest local chats'
+    Show-Line '  [2] Storage paths'
+    Show-Line '  [3] Restore a local backup'
+    Show-Line '  [5] Compact diagnostic logs'
+    Show-Line '  [4] Reset local data (includes chats and sign-in)' Yellow
+    Show-Line ''
+    switch(Read-Host '  Choose or press Enter to go back'){
+     '1' {$view='scan';$Top=$true}
+     '2' {$view='paths'}
+     '3' {$view='restore'}
+     '4' {$view='reset'}
+     '5' {$view='database'}
+    }
+   }
+   't' {
+    Show-Line '  Enter 10 to include only files older than 10 days.' Cyan
+    while($true){
+     $age=Read-Host "  Days (1-3650, Enter keeps $Days)"
+     if(!$age){break}
+     if($age -match '^[1-9][0-9]{0,3}$' -and [int]$age -le 3650){$Days=[int]$age;break}
+     Show-Line '  Enter a whole number from 1 to 3650.' Yellow
+    }
+   }
+  }
+ }
+}
+Show-Line "  Requires $profileId" Cyan
+if($Mode -in 'check','scan','panel','dry-run','list','reset'){
+ try{$null=Assert-Profile;Show-Line '  Layout verified.' Green}catch{
+  Show-Line "  LOCKED  $($_.Exception.Message)" Yellow
+  if($Mode -eq 'check'){throw}
+ }
+ if($Mode -eq 'check'){return}
+}
+if($Mode -eq 'database'){
+ $report=Assert-Profile '-' verify
+ Show-Line "  logs_2.sqlite / $($report.old) diagnostic rows older than $Days days."
+ Show-Line "  $(Format-Size $report.free) in unused pages. Chat and project databases stay intact."
+ if(!$report.old -and !$report.free){return}
+ $file=Get-Item -LiteralPath (Join-Path $base 'logs_2.sqlite')
+ Show-Line '  The backup may use more space than compaction frees.' Yellow
+ if((Read-Host '  Back up every file and compact logs? [Y/n]') -notin '','y','yes'){return}
+ if((Read-Host '  Type COMPACT to proceed') -cne 'COMPACT'){return}
+ $null=Assert-Profile
+ Save-Snapshot @($file) $true
+ Show-Line '  Compacting and checking diagnostic logs...' Cyan
+ $null=Assert-Profile $script:lastBackup compact
+ Show-Line '  Diagnostic logs compacted and verified.' Green
+ return
 }
 if($Mode -eq 'paths'){
  foreach($p in @($base,$env:CODEX_SQLITE_HOME,(Join-Path $base 'log'),$web,$logs,$env:TEMP,$vault)){
@@ -230,14 +455,15 @@ if($Mode -eq 'restore'){
  Restore-Snapshot
  return
 }
-$reset=$Mode -eq 'reset'
+$reset=$Mode -in 'reset','dry-run'
 if($reset -and $custom){throw 'Reset requires default Codex home, SQLite and log paths.'}
 $cut=[datetime]::UtcNow.AddDays(-$Days)
 $usage=[ordered]@{}
 $eligible=@{}
+$totals=@{}
 $plan=New-Object 'System.Collections.Generic.List[object]'
 $largest=New-Object 'System.Collections.Generic.List[object]'
-$state=@{Skipped=0;Blocked=0;Incomplete=$false}
+$state=@{Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false}
 $selected=@{'Browser cache'=!$NoWeb;'Code cache'=!$NoCode;'Desktop logs'=!$NoLogs;'Pasted images'=[bool]$Clipboard}
 $refs=@{}
 # Search raw filenames in bounded chunks. No transcript text is printed or stored.
@@ -267,18 +493,20 @@ if($Clipboard){
 }
 function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
  if(!$Root -or ![IO.Directory]::Exists($Root)){return}
- if(!(Test-Physical $Root)){$state.Skipped++;return}
+ $critical=$Kind -in 'logs','web' -or ($reset -and $Kind -eq 'home')
+ if(!(Test-Physical $Root)){if($critical){$state.Unsafe=$true};$state.Skipped++;return}
  $rootPath=[IO.Path]::GetFullPath($Root).TrimEnd('\')
  $todo=New-Object 'System.Collections.Generic.Stack[string]'
  $todo.Push($rootPath)
  while($todo.Count){
   $dir=$todo.Pop()
   $checking=$Clipboard -and $Kind -eq 'home' -and ($dir -eq $rootPath -or $dir.Substring($rootPath.Length+1).Split('\')[0] -in 'sessions','archived_sessions','sqlite')
-  try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{if($checking){$state.Incomplete=$true};$state.Skipped++;continue}
+  try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{if($checking){$state.Incomplete=$true};if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
   foreach($f in $entries){
+   if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){continue}
    if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){
     if($checking -and ($dir -ne $rootPath -or $f.Name -match '^(sessions|archived_sessions|sqlite)$|\.(sqlite|json)')){$state.Incomplete=$true}
-    $state.Skipped++;continue
+    if($critical){$state.Unsafe=$true};$state.Skipped++;continue
    }
    $key=$Group
    $sub=$f.FullName.Substring($rootPath.Length+1)
@@ -309,11 +537,11 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($match -and $Kind -eq 'web'){
     $key=if($sub -match 'Code Cache\\'){'Code cache'}else{'Browser cache'}
    }
-   try{$n=$f.Length}catch{$state.Skipped++;continue}
+   try{$n=$f.Length}catch{if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
    $usage[$key]+=$n
    if($Top -and $key -in 'Local Codex chats','Archived local chats'){$largest.Add($f)}
    if($reset){
-    if(($Kind -in 'home','web' -or $match) -and (Test-Target $f.FullName $true)){$plan.Add($f)}
+    if(Test-Target $f.FullName $true){$plan.Add($f);$totals[$key]+=$n}elseif($Kind -eq 'home' -or $match){$state.Unsafe=$true}
     continue
    }
    if(!$match -or !$selected[$key] -or $f.LastWriteTimeUtc -ge $cut -or $f.CreationTimeUtc -ge $cut){continue}
@@ -330,7 +558,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
 }
 if($reset){
  $Clipboard=$false
- if(Test-Open){throw 'Close the Codex app and CLI before reset.'}
+
 
 }
 Add-Tree $base 'Other Codex home' home
@@ -347,13 +575,23 @@ foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$
 if($reset){
  Show-Line '  FULL LOCAL RESET  /  ignores age and category filters' Yellow
  Show-Line '  Removes CLI and desktop chats, archives, databases, auth.json,'
- Show-Line '  browser state, CLI and desktop logs and Codex clipboard PNGs.'
- Show-Line '  Always keeps config.toml.' Cyan
- Show-Line '  Keeps projects, Git worktrees, skills, plugins, generated files'
- Show-Line '  and installed tools. No cloud requests.'
- foreach($p in $base,$web,$logs,$env:TEMP){Show-Line "  $p"}
+ Show-Line '  browser cache, CLI and desktop logs and Codex clipboard PNGs.'
+ Show-Line '  Clears sidebar references, local app state and dictation history.' Cyan
+ Show-Line '  Keeps projects, Git worktrees, skills, plugins, generated files,'
+ Show-Line '  config.toml and installed tools. No cloud requests.'
+ foreach($k in ($totals.Keys | Sort-Object)){Show-Line ('  {0,-26} {1,12}' -f $k,(Format-Size $totals[$k]))}
  $bytes=0L;foreach($f in $plan){$bytes+=$f.Length}
  Show-Line "  $($plan.Count) files / $(Format-Size $bytes)" Yellow
+ Show-Line '  With a local backup, net space recovered is about 0 B.' Cyan
+ Show-Line "  Without backup, up to $(Format-Size $bytes) could be freed."
+ if($state.Unsafe){Show-Line '  LOCKED  Unknown files, database sidecars or read errors. Estimate only.' Yellow}
+ if($Mode -eq 'dry-run'){
+  Show-Line '  DRY RUN / hypothetical only. No backups, writes or deletes.' Yellow
+  $i=0
+  foreach($f in $plan){$i++;Show-Step 'Would remove' $i $plan.Count $f.FullName}
+  Show-Line "  Simulation complete. $i files / $(Format-Size $bytes). Actual change 0 B." Cyan
+  return
+ }
  if(!$plan.Count){return}
  if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 }else{
@@ -429,16 +667,25 @@ if($Mode -eq 'list' -or !$plan.Count){return}
 }
 }
 if($open){throw 'Close Codex first. No files removed.'}
+Assert-Plan
+$null=Assert-Profile '-' verify
 if($Mode -in 'clean','reset'){
  Show-Line '  Backups contain private data and use local disk space.' Yellow
  $answer=Read-Host '  Back up every file before removal? [Y/n] (Q cancels)'
  if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
  $backup=$answer -notin 'n','no'
+ if(!$reset -and $backup){Show-Line '  A same-drive backup uses roughly the space you recover.' Yellow}
  $word=if($reset){'RESET'}else{'DELETE'}
  $action=if($backup){'Back up and remove'}else{'Permanently remove without backup'}
  if((Read-Host "  $action $($plan.Count) files? Type $word") -cne $word){Show-Line '  Cancelled.';return}
  if(Test-Open){throw 'Close Codex first.'}
- if($backup){Save-Snapshot $plan $reset}
+ Assert-Plan
+ $null=Assert-Profile
+ if($backup){
+  Save-Snapshot $plan $reset
+  $null=Assert-Profile $script:lastBackup verify
+  Assert-Plan
+ }
 }
 if(Test-Open){throw 'Codex is running. Cancelled.'}
 $removed=0;$bytes=0L
@@ -455,6 +702,7 @@ foreach($f in $plan){
   if(!(Test-Target $f.FullName $reset)){continue}
   [IO.File]::Delete($f.FullName)
   $bytes+=$f.Length;$removed++
+  Show-Step Removed $removed $plan.Count $f.FullName
  }catch{Write-Warning $_.Exception.Message}
 }
 Show-Line "  Removed $removed files / $(Format-Size $bytes). Skipped $($plan.Count-$removed)." Green

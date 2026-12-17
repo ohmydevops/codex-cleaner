@@ -1,3 +1,11 @@
+## Compatibility and recovery
+
+Windows writes require MSIX 26.1212.5555.0, npm CLI and daemon 0.165.0, Node.js 24+ and the default v1 layout. Run `check` with Codex closed. The cleaner compares schema hashes and user versions of ten SQLite databases. Missing or unknown databases, SQLite sidecars and incompatible backups block changes. Never delete sidecars to unlock cleanup. The same profile is required for restore. Missing databases can be supplied by a verified v2 backup. Older backups require manual recovery.
+
+**1** previews reset, **2** restores a backup, **3** simulates reset and **4** opens selective cleanup. Use `dry-run` for a file-by-file simulation. Estimates use logical sizes. Keeping the backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+
+**macOS and Linux are read-only.** Only reporting and simulation are available. Windows `database` requires a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. It leaves chat and project databases alone.
+
 ## Download and run locally
 
 [Download ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Use your regular user account. You can also clone the repository.
@@ -19,7 +27,7 @@ cd codex-cleaner
 bash codex-cleaner.sh
 ```
 
-The dashboard starts with browser cache, code cache and desktop logs over 30 days old. Toggle groups with **1–4**, select all four with **A**, restore defaults with **D** or refresh with Enter. **T** changes the age, **V** pages through the plan and **C** starts manual cleanup. Close the app and CLI first. **Q** quits.
+Selective cleanup starts with browser cache, code cache and desktop logs over 30 days old. Toggle groups with **1–4**, select all four with **A**, restore defaults with **D** or refresh with Enter. **T** changes the age, **V** pages through the plan and **C** starts manual cleanup. Close the app and CLI first. **Q** returns home.
 
 **M** opens a separate menu for disk usage, detected paths, restore and reset. The same operations are available with `scan --top`, `paths`, `restore` and `reset` (PowerShell uses `-Top`).
 
@@ -28,7 +36,7 @@ The dashboard starts with browser cache, code cache and desktop logs over 30 day
 | Report only | `.\codex-cleaner.ps1 scan -Top` | `bash codex-cleaner.sh scan --top` |
 | Preview 60+ days | `.\codex-cleaner.ps1 list -Days 60` | `bash codex-cleaner.sh list --days 60` |
 | Preview with pasted images | `.\codex-cleaner.ps1 list -Clipboard` | `bash codex-cleaner.sh list --clipboard` |
-| Interactive removal | `.\codex-cleaner.ps1 clean` | `bash codex-cleaner.sh clean` |
+| Interactive removal | `.\codex-cleaner.ps1 clean` | Locked |
 | Plain report | `.\codex-cleaner.ps1 scan -Plain` | `bash codex-cleaner.sh scan --plain` |
 
 Redirecting the default menu yields a plain report. The scripts respect `NO_COLOR`. File lists can contain private paths and chat identifiers. Redact them before sharing.
@@ -47,9 +55,9 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 ## Backup and local reset
 
 - Manual cleanup and reset ask about backup first. Enter accepts the default **yes**. Confirm with `DELETE` for routine cleanup or `RESET` for local reset. Keep the app, CLI and related processes closed. Unattended `auto` has no prompts or backup.
-- **Reset ignores age and selection.** It removes recognized local session files, archives, SQLite databases and sidecars, app preferences, file-based login, cache, logs, clipboard PNGs and browser state. Desktop and CLI can share these files. The sidebar can lose project references. OS keychain credentials and remote data are outside scope.
+- **Reset ignores age and selection.** It removes recognized local session files, archives, SQLite databases, app preferences, file-based login, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. The sidebar can lose project references. OS keychain credentials and remote data are outside scope.
 - Project folders, Git worktrees, skills, plugins, generated outputs, attachments, installed tools and `config.toml` are excluded. This is a local state reset, not an uninstall. Custom storage settings can block it.
-- A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats, cookies and login data in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.
+- A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats and login data in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.
 - **M → 3** lists backups. Choose one and type `RESTORE`. The tool verifies files, backs up conflicts and restores the recorded paths. Keep the same account and storage layout. This is a file restore, not an atomic rollback. New unrelated files remain. Temporary files, locks or version changes can affect results.
 
 ## Coverage and limits

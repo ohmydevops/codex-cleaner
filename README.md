@@ -24,6 +24,8 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 s=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$s"
 ```
 
-Use **1–4** to toggle categories, **T** to set the age and **V** to preview. **C** asks about a backup before cleanup. **M** opens disk usage, paths, restore and local reset. Reset removes local chats and file-based login data. Cloud chats are unaffected.
+**Windows** · Start with **3** for a dry run. **1** previews reset, **2** restores a backup and **4** opens selective cleanup. Local chats, sidebar references and file-based login can be removed. A backup on the same drive uses roughly the space you recover.
+
+Writes require Windows MSIX 26.1212.5555.0, npm CLI 0.165.0, Node.js 24+ and the verified ten-database layout. Other versions, macOS and Linux are read-only.
 
 [Advanced options and automation](docs/usage.md)

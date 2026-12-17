@@ -8,14 +8,16 @@ die(){ printf '  %s\n' "$*" >&2; exit 1; }
 help_text(){
 cat <<'EOF'
   CODEX CLEANER  /  macOS + Linux
-  bash codex-cleaner.sh [menu|scan|list|clean|auto|paths|reset|restore] [--days 30] [--clipboard] [--top] [--plain]
+  bash codex-cleaner.sh [menu|scan|list|clean|auto|paths|reset|restore|dry-run|check] [--days 30] [--clipboard] [--top] [--plain]
   menu    Interactive dashboard (default in a terminal)
   scan    Storage report only
   list    All eligible paths, no changes
   clean   Show paths and ask for DELETE before permanent removal
   auto    Cache and desktop logs only, requires 30+ days
   paths        Show storage locations
-  reset        Reset local state, including chats and configuration
+  dry-run      Simulate local reset, no writes
+  check        Show compatibility requirements
+  reset        Reset local state, keeping config.toml
   restore      Verify a backup and restore its original paths
   --no-web     Skip browser cache
   --no-code    Skip compiled browser code cache
@@ -26,7 +28,7 @@ cat <<'EOF'
 EOF
 }
 interactive=0; mode=menu; web_on=1; code_on=1; logs_on=1; days=30; clip=0; top=0; plain=0
-case $1 in menu|panel|scan|list|clean|auto|paths|reset|restore) mode=$1;shift;; esac
+case $1 in menu|panel|scan|list|clean|auto|paths|reset|restore|dry-run|check) mode=$1;shift;; esac
 valid_days(){ [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= 3650 )); }
 while (( $# )); do
  case "$1" in
@@ -47,21 +49,29 @@ if [[ -t 1 && -z $NO_COLOR && $plain == 0 && $TERM != dumb ]]; then
  fill='▪'; empty='·'
 fi
 if [[ $mode == menu ]]; then
- view=panel
+ view=home
  while :; do
   [[ $TERM == dumb ]] || printf '\033[2J\033[H'
+  if [[ $view == home ]]; then
+   printf '%s  CODEX CLEANER   /   Local data%s\n\n' "$a" "$z"
+   printf '%s  READ ONLY   /   No verified macOS or Linux profile%s\n' "$y" "$z"
+   printf '  [1] Disk report    [2] Dry run    [3] More options    [Q] Quit\n  Choose > '
+   read -r choice || break
+   case $choice in 1) view=scan;;2) view=dry-run;;3) view=panel;;q|Q) break;;esac
+   continue
+  fi
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
   ((web_on)) || args+=(--no-web)
   ((code_on)) || args+=(--no-code)
   ((logs_on)) || args+=(--no-logs)
   [[ $view == scan ]] && args+=(--top)
   codex_cleaner "$view" "${args[@]}" --interactive
-  if [[ $view != panel ]]; then printf '  Press Enter to return > ';read -r _ || exit;view=panel;continue;fi
+  if [[ $view != panel ]]; then printf '  Press Enter to return > ';read -r _ || exit;view=home;continue;fi
   printf '\n  [T] Set days     [A] Select all     [D] Defaults\n'
-  printf '%s  [V] View files   [C] Clean          [M] More     [Q] Quit%s\n  Choose > ' "$a" "$z"
+  printf '%s  [V] View files   [C] Clean          [M] More     [Q] Back%s\n  Choose > ' "$a" "$z"
   read -r choice || break
   case $choice in
-   q|Q) break;;
+   q|Q) view=home;;
    1) web_on=$((1-web_on));; 2) code_on=$((1-code_on));;
    3) logs_on=$((1-logs_on));; 4) clip=$((1-clip));;
    a|A) clip=1; web_on=1; code_on=1; logs_on=1;;
@@ -88,6 +98,9 @@ if [[ $mode == menu ]]; then
  exit 0
 fi
 os=$(uname -s)
+echo '  READ ONLY | No verified macOS/Linux version and storage profile.'
+echo '  Supported writes require Windows MSIX 26.1212.5555.0, CLI 0.165.0, SQLite v1.'
+case $mode in check|auto|reset|restore|clean) die 'LOCKED. No changes allowed.';; esac
 base=${CODEX_HOME:-$HOME/.codex}
 tmp=${TMPDIR:-/tmp}; tmp=${tmp%/}
 # macOS commonly exposes the temporary directory through /var -> /private/var.
@@ -120,7 +133,7 @@ root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json([.]lock)?|auth[.]lo
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 log_re='^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+[.]log$'
 png_re='^codex-clipboard-[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}[.]png$'
-reset=0; [[ $mode == reset ]] && reset=1
+reset=0; [[ $mode == reset || $mode == dry-run ]] && reset=1
 custom_state(){
  [[ $base != "$HOME/.codex" || -n $CODEX_SQLITE_HOME ]] && return 0
  if [[ -f $base/config.toml ]]; then
@@ -258,7 +271,7 @@ measure(){
 }
 if ((reset)); then
  custom_state && die 'Reset requires default Codex home, SQLite and log paths.'
- running && die 'Close the Codex app and CLI before reset.'
+ if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
  printf '%s  FULL LOCAL RESET | all ages, including CLI and desktop data\n%s' "$y" "$z"
  printf '  Removes CLI and desktop chats, archives, databases, auth.json,\n  browser state, CLI and desktop logs and Codex clipboard PNGs.\n'
  echo '  Always keeps config.toml.'
@@ -281,6 +294,11 @@ if ((reset)); then
   while IFS= read -r -d '' p; do reset_file "$p";done < <(find "$root" -name .git -prune -o -type f -print0)
  done
  printf '  %s files / %s\n' "$count" "$(size "$eligible")"
+ if [[ $mode == dry-run ]]; then
+  for ((i=0;i<count;i++)); do printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"; done
+  echo '  Simulation complete. Actual change 0 B. No backup created.'
+  exit 0
+ fi
  ((count)) || exit 0
 else
 blocked=0; incomplete=0; refs=''
