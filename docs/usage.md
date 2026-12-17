@@ -2,7 +2,9 @@
 
 Startup automatically checks storage. `check` repeats the reset check. Close Codex and its CLI before making changes. No exact desktop or CLI release is required. Routine cache and log cleanup checks its own paths. For reset, the tool checks the schemas of the Codex databases it finds. Unknown databases, SQLite sidecars or an unsupported schema block reset. Do not remove sidecars manually. Windows uses Node.js with `node:sqlite` and macOS/Linux use Python 3 with `sqlite3` for database verification. A restore requires a verified manifest and valid destination paths.
 
-**1** previews reset, **2** restores a backup, **3** simulates reset and **4** opens selective cleanup. Use `dry-run` for a file-by-file simulation. Estimates use logical sizes. Keeping the backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+**1** previews the full reset with Codex open or closed. Press **Enter** to return without changes. Close Codex and its CLI and press **C** to recheck the files and review the backup options. If Codex is still running, you can retry in place. Type `RESET` to confirm deletion. The standalone `dry-run` command lists the files without offering to delete them.
+
+**2** restores a backup. **3** opens selective cleanup. **R** refreshes the chart. The chart shows current usage. The preview estimates the space you could free. Estimates use logical sizes. Keeping the backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
 
 The Windows `database` command offers a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. Chat and project databases stay intact.
 
@@ -29,7 +31,7 @@ bash codex-cleaner.sh
 
 Selective cleanup starts with browser cache, code cache and desktop logs over 30 days old. Toggle groups with **1–4**, select all four with **A**, restore defaults with **D** or refresh with Enter. **T** changes the age, **V** pages through the plan and **C** starts manual cleanup. Close the app and CLI first. **Q** returns home.
 
-**M** opens a separate menu for disk usage, detected paths, restore and reset. The same operations are available with `scan --top`, `paths`, `restore` and `reset` (PowerShell uses `-Top`).
+**M** opens disk usage and storage paths. On Windows it also offers diagnostic log compaction. You can run `scan --top`, `paths`, `restore` and `reset` directly (PowerShell uses `-Top`).
 
 | Task | PowerShell | Bash |
 |---|---|---|

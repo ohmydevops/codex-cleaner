@@ -48,6 +48,13 @@ if [[ -t 1 && -z $NO_COLOR && $plain == 0 && $TERM != dumb ]]; then
  a=$'\033[96m'; b=$'\033[1m'; g=$'\033[92m'; y=$'\033[93m'; d=$'\033[90m'; z=$'\033[0m'
  fill='▪'; empty='·'
 fi
+running(){
+ local procs
+ procs=$(ps -A -o comm=) || return 0
+ [[ -n $procs ]] || return 0
+ grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server?|codex helper.*)$' <<< "$procs"
+ [[ $? != 1 ]]
+}
 if [[ $mode == menu ]]; then
  view=home
  while :; do
@@ -63,13 +70,14 @@ if [[ $mode == menu ]]; then
     printf '\r                                              \r'
    else status=$(codex_cleaner check --interactive --plain 2>&1);fi
    printf '%s\n' "$status"
-   printf '\n%s  [1] Preview full reset      Review files and backup options\n  [2] Restore backup          Verify and recover saved files\n%s' "$b" "$z"
-   printf '%s  [3] Dry run                 Simulate reset without changes%s\n' "$g" "$z"
-   printf '  [4] More options            Select caches, logs and images\n\n'
-   printf '%s  Reset includes chats, sign-in, work and final chat outputs.%s\n' "$y" "$z"
-   printf '  Reset deletes auth.json even with backup enabled.\n  [R] Refresh     [Q] Quit\n  Choose > '
+   printf '\n%s  [1] Preview full reset      See what would be deleted%s\n' "$g" "$z"
+   printf '  [2] Restore backup          Put files back where they were\n'
+   printf '  [3] Selective cleanup       Choose caches, logs or images\n\n'
+   printf '%s  Full reset deletes local chats, past work and chat outputs.\n' "$y"
+   printf '  It deletes auth.json without a backup. You may need to log in.%s\n\n' "$z"
+   printf '  [R] Refresh     [Q] Quit\n  Choose > '
    read -r choice || break
-   case $choice in 1) view=reset;;2) view=restore;;3) view=dry-run;;4) view=panel;;q|Q) break;;esac
+   case $choice in 1) view=reset;;2) view=restore;;3) view=panel;;q|Q) break;;esac
    continue
   fi
   args=(--days "$days"); ((clip)) && args+=(--clipboard); ((top)) && args+=(--top); ((plain)) && args+=(--plain)
@@ -77,6 +85,23 @@ if [[ $mode == menu ]]; then
   ((code_on)) || args+=(--no-code)
   ((logs_on)) || args+=(--no-logs)
   [[ $view == scan ]] && args+=(--top)
+  if [[ $view == reset ]];then
+   view=home
+   if ! codex_cleaner dry-run "${args[@]}" --interactive;then
+    printf '  Press Enter to return > ';read -r _ || exit;continue
+   fi
+   printf '\n  Close Codex Desktop and the CLI before continuing.\n'
+   while :;do
+    printf '  [C] Recheck and review reset options    [Enter] Back > '
+    read -r choice || exit
+    [[ $choice == c || $choice == C ]] || break
+    if ! running;then view=reset;break;fi
+    printf '%s  Codex may still be open. Close it and try again.%s\n' "$y" "$z"
+   done
+   [[ $view == home ]] && continue
+   # Closing Codex can change the files. Build a fresh plan for confirmation.
+   [[ $TERM == dumb ]] || printf '\033[2J\033[H'
+  fi
   codex_cleaner "$view" "${args[@]}" --interactive
   if [[ $view != panel ]]; then printf '  Press Enter to return > ';read -r _ || exit;view=home;continue;fi
   printf '\n  [T] Set days     [A] Select all     [D] Defaults\n'
@@ -92,10 +117,9 @@ if [[ $mode == menu ]]; then
    m|M)
     [[ $TERM == dumb ]] || printf '\033[2J\033[H'
     printf '%s  CODEX CLEANER   /   More%s\n\n' "$a" "$z"
-    printf '  [1] Disk usage and largest local chats\n  [2] Storage paths\n  [3] Restore a local backup\n'
-    printf '%s  [4] Reset local data (includes chats and sign-in)%s\n\n' "$y" "$z"
+    printf '  [1] Disk usage and largest local chats\n  [2] Storage paths\n\n'
     printf '  Choose or press Enter to go back > ';read -r more || exit
-    case $more in 1) view=scan;;2) view=paths;;3) view=restore;;4) view=reset;; esac;;
+    case $more in 1) view=scan;;2) view=paths;; esac;;
    t|T)
     printf '%s  Enter 10 to include only files older than 10 days.%s\n' "$a" "$z"
     while :; do
@@ -125,13 +149,6 @@ physical(){
  local p=$1
  [[ $p == /* && $p != *'/../'* && $p != */.. ]] || return 1
  while [[ -n $p ]]; do [[ ! -L $p ]] || return 1; p=${p%/*}; done
-}
-running(){
- local procs
- procs=$(ps -A -o comm=) || return 0
- [[ -n $procs ]] || return 0
- grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server?|codex helper.*)$' <<< "$procs"
- [[ $? != 1 ]]
 }
 meta(){
  if [[ $os == Darwin ]]; then stat -f '%z %m %i %d %u %l %c' "$1"
@@ -201,7 +218,7 @@ verify_storage(){
  for p in "$web" "$logs";do
   physical "$p" && [[ ! -e $p || ( -d $p && -O $p ) ]] || die "Unsafe storage path: $p"
  done
- running && die '  READ ONLY   Close Codex or check process visibility. Dry run is available.'
+ running && die 'Preview is available. Close Codex or check process access before changes.'
  ((scope)) || return 0
  ! custom_state && physical "$base" && [[ -d $base && -O $base ]] || die 'Cannot verify default Codex home.'
  physical "$chats" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
@@ -267,19 +284,19 @@ overview(){
  done
  free=$(df -Pk "$HOME" | awk 'END{printf "%.2f GB free",$4*1024/1e9}')
  printf '  ----------------------------------------------------------------\n'
- printf '  %-40s %23s\n' "$(awk -v k="$total" 'BEGIN{printf "%.2f GB in listed folders",k*1024/1e9}')" "$free"
+ printf '  %-40s %23s\n' "$(awk -v k="$total" 'BEGIN{printf "%.2f GB used by these folders",k*1024/1e9}')" "$free"
  printf '  ----------------------------------------------------------------\n'
  for ((i=0;i<${#folders[@]};i++));do
   n=${sizes[i]};bar=''
   for ((j=0;j<24;j++));do if ((j*max<24*n));then bar=$bar'#';else bar=$bar'.';fi;done
   printf '  %-22s  %s  %14s\n' "${names[i]}" "$bar" "$(awk -v k="$n" 'BEGIN{printf "%.2f MB",k*1024/1e6}')"
  done
- printf '  Folder sizes include files that reset keeps.\n  ----------------------------------------------------------------\n'
+ printf '\n  Choose [1] to see how much space a reset could free.\n  ----------------------------------------------------------------\n'
 }
 if [[ $mode == check ]];then
  ((interactive)) && overview
  verify_storage 1
- echo '  Storage verified. Files will be rechecked before changes.'
+ echo '  Storage checked. We will check again before making changes.'
  exit 0
 fi
 if [[ $mode == reset || $mode == clean || $mode == auto ]];then verify_storage "$reset";fi
@@ -456,10 +473,14 @@ if ((reset)); then
   skip_home=1; echo '  Partial estimate. Custom Codex storage excluded.'
  fi
  if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
- printf '%s  FULL LOCAL RESET   /   %s%s\n' "$a" "$mode" "$z"
+ tag='REVIEW CHANGES'
+ [[ $mode == dry-run ]] && tag='PREVIEW'
+ printf '%s  FULL LOCAL RESET   /   %s%s\n' "$a" "$tag" "$z"
  echo '  ------------------------------------------------------------------'
- [[ $mode == dry-run ]] && echo '  SIMULATION    No changes or backups.'
- printf '\n%s  FILES SELECTED   /   ALL AGES%s\n' "$a" "$z"
+ if [[ $mode == dry-run ]];then echo '  Preview only. No files will change.'
+ else echo '  Nothing changes until you type RESET.';fi
+ echo '  Full reset ignores the age and category filters.'
+ printf '\n%s  WHAT RESET DELETES%s\n' "$a" "$z"
  printf '    Chats, archives, databases, browser cache, logs and pasted images\n'
  reset_file(){
   local path=$1 details bytes mt ino dev uid links ct
@@ -495,18 +516,26 @@ if ((reset)); then
  done
  [[ -t 1 && $plain == 0 ]] && printf '\r                                        \r'
  printf '    %s files / %s\n' "$count" "$(size "$eligible")"
- printf '\n%s  ESTIMATED SPACE FREED%s\n' "$a" "$z"
+ printf '\n%s  HOW MUCH SPACE YOU COULD FREE%s\n' "$a" "$z"
  printf '    %-40s %18s\n' 'With backup on this drive' 'About 0 B' 'Without backup' "Up to $(size "$eligible")"
  printf '\n%s  BEFORE YOU RESET%s\n' "$y" "$z"
- echo '    Includes work and final outputs from past Documents/Codex chats.'
- printf '%s    Reset deletes auth.json WITHOUT backup. You may need to sign in.%s\n' "$y" "$z"
- printf '\n%s  KEPT ON DISK%s\n' "$g" "$z"
+ echo '    You lose local chats and sidebar links. Cloud data stays.'
+ echo '    Reset deletes past chat work and outputs in Documents/Codex.'
+ printf '%s    Reset deletes auth.json without a backup. You may need to log in.%s\n' "$y" "$z"
+ printf '\n%s  WHAT STAYS%s\n' "$g" "$z"
  echo '    Other project folders, Git repos, worktrees and config.toml'
  echo '    Skills, plugins, generated_images and installed tools'
  echo '  ------------------------------------------------------------------'
  if [[ $mode == dry-run ]]; then
-  for ((i=0;i<count;i++)); do printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"; done
-  echo '  Simulation complete. Actual change 0 B. No backup created.'
+  for ((i=0;i<count;i++)); do
+   if ((interactive)) && [[ -t 1 ]];then
+    if ((i%100==0 || i+1==count));then printf '\r  Checking files  %d/%d' "$((i+1))" "$count";fi
+   else
+    printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"
+   fi
+  done
+  if ((interactive && count)) && [[ -t 1 ]];then printf '\n';fi
+  echo '  Preview complete. No files changed. No backup created.'
   exit 0
  fi
  ((count)) || exit 0
@@ -699,7 +728,7 @@ if [[ $mode == clean || $mode == reset ]]; then
  answer=n
  if ((${#backup_paths[@]}));then
   backup_info
-  printf '  Back up %s eligible files? [Y/n] (N skips backup, Q cancels) > ' "${#backup_paths[@]}"
+  printf '  Back up %s files? [Y/n]    [Q] Cancel > ' "${#backup_paths[@]}"
   read -r answer || exit 0
  fi
  case $answer in

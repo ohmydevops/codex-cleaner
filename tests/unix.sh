@@ -26,9 +26,17 @@ for mock_platform in "$(uname -s)"; do
  bash -c "$(cat "$script")" codex-cleaner scan --plain | grep '3 files'
  bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
- bash "$script" dry-run | grep 'Actual change 0 B'
+ bash "$script" dry-run | grep 'Preview complete. No files changed'
  CODEX_SQLITE_HOME="$HOME/custom" bash "$script" dry-run | grep 'Partial estimate'
- bash "$script" check --interactive | grep 'listed folders'
+ bash "$script" check --interactive | grep 'used by these folders'
+ # Bypass only the terminal check so CI can supply the menu choices.
+ menu=$(sed '/^if .*mode == menu .*mode=scan/d' "$script")
+ result=$(bash -c "$menu" cleaner menu --plain <<< $'1\n\nq')
+ [[ $result == *'Preview complete'* && $result != *'REVIEW CHANGES'* && $result != *'[3] Dry run'* ]]
+ result=$(bash -c "$menu" cleaner menu --plain <<< $'1\nc\nq\n\nq')
+ [[ $result == *'Preview complete'*'REVIEW CHANGES'*'Cancelled'* ]]
+ result=$(bash -c "ps(){ echo codex; }; $menu" cleaner menu --plain <<< $'1\nc\n\nq')
+ [[ $result == *'Preview complete'*'still be open'* && $result != *'REVIEW CHANGES'* ]]
  bash "$script" check
  echo unrecognized > "$CODEX_HOME/unknown.sqlite"
  for mode in reset check; do

@@ -7,7 +7,7 @@
 <text x="450" y="31" text-anchor="middle" fill="#a5b8d0" font-size="15">codex-cleaner</text>
 <text x="42" y="95" fill="#65e5ff" font-weight="bold" font-size="24">CODEX CLEANER</text>
 <text x="856" y="95" text-anchor="end" fill="#65e5ff" font-size="18">LOCAL</text>
-<text x="42" y="140"><tspan fill="#65e8ac">DRY RUN</tspan>   /   Full local reset</text>
+<text x="42" y="140">FULL LOCAL RESET   /   <tspan fill="#65e8ac">PREVIEW</tspan></text>
 <g fill="#98abc3" font-size="16"><text x="42" y="199">WHAT WOULD BE REMOVED</text><text x="856" y="199" text-anchor="end">ESTIMATED SIZE</text></g>
 <text x="42" y="240">Local chats, archives, work and outputs</text><text x="856" y="240" text-anchor="end">4.10 GB</text>
 <text x="42" y="278">Databases and local state</text><text x="856" y="278" text-anchor="end">1.40 GB</text>
@@ -15,5 +15,5 @@
 <text x="42" y="358" fill="#65e5ff">Simulating    750 / 1,000 files</text>
 <rect x="520" y="346" width="336" height="10" rx="5" fill="#304156"/><rect x="520" y="346" width="252" height="10" rx="5" fill="#65e5ff"/>
 <text x="42" y="421" fill="#65e8ac">7.50 GB selected    /    No files changed</text>
-<text x="42" y="466" font-size="18" fill="#a5b8d0">A backup on this drive would use about 7.50 GB.</text>
+<text x="42" y="466" font-size="18" fill="#a5b8d0">Space freed with a local backup ~0 B    /    Without backup up to 7.50 GB</text>
 </g></svg>

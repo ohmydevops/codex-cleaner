@@ -456,7 +456,7 @@ function Show-Overview($Data){
  foreach($n in $Data.Values){$sum+=$n;$max=[Math]::Max($max,[long]$n)}
  $free=try{"$(Format-Size (Get-AvailableBytes $vault)) free on $([IO.Path]::GetPathRoot($vault))"}catch{'Free space unknown'}
  Show-Line ('  '+('-'*66)) DarkGray
- Show-Line ('  {0,-35} {1,30}' -f "$(Format-Size $sum) in listed folders",$free) White
+ Show-Line ('  {0,-35} {1,30}' -f "$(Format-Size $sum) used by these folders",$free) White
  Show-Line ('  '+('-'*66)) DarkGray
  foreach($k in ($Data.Keys | Sort-Object {$Data[$_]} -Descending)){
   $n=[int][Math]::Ceiling(24*$Data[$k]/$max)
@@ -465,7 +465,8 @@ function Show-Overview($Data){
   if($color){$bar=$bar.Replace('#',[char]9642).Replace('.',[char]183)}
   Show-Line ('  {0,-22}  {1}  {2,14}' -f $k,$bar,(Format-Size $Data[$k])) $tint
  }
- Show-Line '  Folder sizes include files that reset keeps.' Gray
+ Show-Line ''
+ Show-Line '  Choose [1] to see how much space a reset could free.' Gray
  Show-Line ('  '+('-'*66)) DarkGray
 }
 function Show-Verification {
@@ -503,10 +504,10 @@ function Show-Verification {
  if($Mode -eq 'menu'){Show-Overview $overview}
  if($version){Show-Line "  Codex Desktop $version" Cyan}
  if($problem){
-  if($problem -like 'Close Codex*'){Show-Line '  READ ONLY   Codex is running. Dry run is available.' Yellow}
-  else{Show-Line "  Check incomplete / $problem" Yellow}
+  if($problem -like 'Close Codex*'){Show-Line '  Codex is open. You can preview now. Close it to make changes.' Yellow}
+  else{Show-Line "  Could not verify storage. $problem" Yellow}
   if($Mode -eq 'check'){throw $problem}
- }else{Show-Line '  Storage verified. Files will be rechecked before changes.' Green}
+ }else{Show-Line '  Storage checked. We will check again before making changes.' Green}
 }
 function Suspend-QuickEdit {
  # Legacy console selection can suspend all output until Esc or Enter.
@@ -546,25 +547,36 @@ if($Mode -eq 'menu'){
    Show-Verification
    $firstScreen=$false
    Show-Line ''
-   Show-Line '  [1] Preview full reset      Review files and backup options' White
-   Show-Line '  [2] Restore backup          Verify and recover saved files' White
-   Show-Line '  [3] Dry run                 Simulate reset without changes' Green
-   Show-Line '  [4] More options            Select caches, logs and images' White
+   Show-Line '  [1] Preview full reset      See what would be deleted' Green
+   Show-Line '  [2] Restore backup          Put files back where they were' White
+   Show-Line '  [3] Selective cleanup       Choose caches, logs or images' White
    Show-Line ''
-   Show-Line '  RESET    Includes local chats, work and final chat outputs.' Yellow
-   Show-Line '  SIGN-IN  Reset deletes auth.json even with backup enabled.' Yellow
+   Show-Line '  Full reset deletes local chats, past work and chat outputs.' Yellow
+   Show-Line '  It deletes auth.json without a backup. You may need to log in.' Yellow
    Show-Line ''
    Show-Line '  [R] Refresh     [Q] Quit' Cyan
    switch(Read-Host '  Choose'){
     '1' {$view='reset'}
     '2' {$view='restore'}
-    '3' {$view='dry-run'}
-    '4' {$view='panel'}
+    '3' {$view='panel'}
     'q' {return}
    }
    continue
   }
   try{
+   if($view -eq 'reset'){
+    & $entry -Mode dry-run -Plain:$Plain -Interactive
+    Show-Line ''
+    Show-Line '  Close Codex Desktop and the CLI before continuing.'
+    $view='home'
+    while((Read-Host '  [C] Recheck and review reset options    [Enter] Back') -eq 'c'){
+     if(!(Test-Open)){$view='reset';break}
+     Show-Line '  Codex is still open. Close it and try again.' Yellow
+    }
+    if($view -eq 'home'){continue}
+    # Closing Codex can change the files. Build a fresh plan for confirmation.
+    try{Clear-Host}catch{}
+   }
    & $entry -Mode $view -NoWeb:$NoWeb -NoCode:$NoCode -NoLogs:$NoLogs -Days $Days -Clipboard:$Clipboard -Top:$Top -Plain:$Plain -Interactive
   }catch{Show-Line $_.Exception.Message Yellow}
   if($view -ne 'panel'){$Top=$false;[void](Read-Host '  Press Enter to return');$view='home';continue}
@@ -588,16 +600,12 @@ if($Mode -eq 'menu'){
     Show-Line ''
     Show-Line '  [1] Disk usage and largest local chats'
     Show-Line '  [2] Storage paths'
-    Show-Line '  [3] Restore a local backup'
-    Show-Line '  [5] Compact diagnostic logs'
-    Show-Line '  [4] Reset local data (includes chats and sign-in)' Yellow
+    Show-Line '  [3] Compact diagnostic logs'
     Show-Line ''
     switch(Read-Host '  Choose or press Enter to go back'){
      '1' {$view='scan';$Top=$true}
      '2' {$view='paths'}
-     '3' {$view='restore'}
-     '4' {$view='reset'}
-     '5' {$view='database'}
+     '3' {$view='database'}
     }
    }
    't' {
@@ -797,18 +805,18 @@ foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$
 if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
- $tag=if($dry){'DRY RUN'}else{'PREVIEW'}
+ $tag=if($dry){'PREVIEW'}else{'REVIEW CHANGES'}
  $rule='  '+('-'*66)
  $bytes=0L;$hasAuth=$false
  foreach($f in $plan){$bytes+=$f.Length;if($f.Name -eq 'auth.json'){$hasAuth=$true}}
  Show-Line ('  {0,-38}{1,28}' -f "FULL LOCAL RESET   /   $tag","$($plan.Count) files   $(Format-Size $bytes)") White
  Show-Line $rule DarkGray
- if($dry){Show-Line '  SIMULATION    No files will be changed. No backup will be made.' Green}
- elseif($open){Show-Line '  READ ONLY     Close Codex and its CLI to run a reset.' Yellow}
- else{Show-Line '  PREVIEW       Nothing changes until you confirm with RESET.' Cyan}
- Show-Line '  Age and category filters do not apply.'
+ if($dry){Show-Line '  Preview only. No files will change.' Green}
+ elseif($open){Show-Line '  Close Codex Desktop and the CLI to run a reset.' Yellow}
+ else{Show-Line '  Nothing changes until you type RESET.' Cyan}
+ Show-Line '  Full reset ignores the age and category filters.'
  Show-Line ''
- Show-Line ('  {0,-25}{1,-17}{2,24}' -f 'FILES SELECTED','RELATIVE SIZE','SIZE') Cyan
+ Show-Line ('  {0,-25}{1,41}' -f 'WHAT RESET DELETES','SIZE') Cyan
  $maxSize=[long]1
  foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
  foreach($k in ($totals.Keys | Sort-Object {$totals[$_]} -Descending)){
@@ -817,25 +825,25 @@ if($reset){
   Show-Line ('  {0,-23}  {1}  {2,23}' -f $k,$bar,(Format-Size $totals[$k])) White
  }
  Show-Line $rule DarkGray
- Show-Line '  ESTIMATED SPACE FREED' Cyan
+ Show-Line '  HOW MUCH SPACE YOU COULD FREE' Cyan
  Show-Line ('    {0,-44}{1,20}' -f 'With backup on this drive','About 0 B')
  Show-Line ('    {0,-44}{1,20}' -f 'Without backup',"Up to $(Format-Size $bytes)")
  Show-Line ''
  Show-Line '  BEFORE YOU RESET' Yellow
- Show-Line '    Local chats and sidebar links are removed. Cloud data stays.'
- Show-Line '    Includes work and final outputs from past Documents\Codex chats.'
- if($hasAuth){Show-Line '    auth.json is deleted WITHOUT backup. Sign in again if needed.' Yellow}
+ Show-Line '    You lose local chats and sidebar links. Cloud data stays.'
+ Show-Line '    Reset deletes past chat work and outputs in Documents\Codex.'
+ if($hasAuth){Show-Line '    Reset deletes auth.json without a backup. You may need to log in.' Yellow}
  Show-Line ''
- Show-Line '  KEPT ON DISK' Green
+ Show-Line '  WHAT STAYS' Green
  Show-Line '    Other project folders, Git repos, worktrees and config.toml'
  Show-Line '    Skills, plugins, generated_images and installed tools'
  Show-Line $rule DarkGray
- if($state.Sidecars){Show-Line '  SQLite files are in use. Close Codex and retry before resetting.' Yellow}
- elseif($state.Unsafe -and !$open){Show-Line '  Incomplete scan. Unverified entries block a real reset.' Yellow}
+ if($state.Sidecars){Show-Line '  Database files may still be in use. Close Codex and check again.' Yellow}
+ elseif($state.Unsafe -and !$open){Show-Line '  Some files could not be checked. Reset is blocked for now.' Yellow}
  if($dry){
   $i=0
   foreach($f in $plan){$i++;Show-Step 'Would remove' $i $plan.Count $f.FullName}
-  Show-Line "  Simulation complete. $i files / $(Format-Size $bytes). Actual change 0 B." Cyan
+  Show-Line '  Preview complete. No files changed. No backup created.' Green
   return
  }
  if($open -and $Interactive){return}
@@ -921,7 +929,7 @@ if($Mode -in 'clean','reset'){
  $backup=$false
  if($backupItems.Count){
   Show-BackupInfo
-  $answer=Read-Host "  Back up $($backupItems.Count) eligible files? [Y/n] (N skips backup and its space check, Q cancels)"
+  $answer=Read-Host "  Back up $($backupItems.Count) files? [Y/n]    [Q] Cancel"
   if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
   $backup=$answer -notin 'n','no'
  }

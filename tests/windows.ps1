@@ -22,13 +22,14 @@ function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'U
 function Get-AppxPackage {param($Name,$ErrorAction) $global:packageChecked=$true}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
+ if($null -ne $global:menuKeys){return $global:menuKeys.Dequeue()}
  if($Prompt -match 'Back up .*\[Y/n\]'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
  if($Prompt -like '*destination paths*'){return 'V'}
  $global:answer
 }
 $global:forbidProbe=$true
-if(!(& $tool dry-run -Plain | Select-String 'Actual change 0 B')){throw 'Dry run failed'}
+if(!(& $tool dry-run -Plain | Select-String 'Preview complete. No files changed')){throw 'Dry run failed'}
 $env:CODEX_SQLITE_HOME="$root\other"
 if(!(& $tool dry-run -Plain | Select-String 'Partial estimate')){throw 'Custom dry run failed'}
 $env:CODEX_SQLITE_HOME=''
@@ -42,6 +43,24 @@ if(!(Test-Path $a) -or !(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-b
 $source=[IO.File]::ReadAllText($tool)
 $tool="$root\fixture.ps1"
 [IO.File]::WriteAllText($tool,($source -replace '(?s)function Assert-Profile.*?function Show-Step','function Assert-Profile {}\nfunction Show-Step'.Replace('\n', [Environment]::NewLine)))
+$global:busy=$true
+# Exercise the real menu loop with scripted input in a redirected CI console.
+$menuSource=[IO.File]::ReadAllText($tool) -replace '(?m)^if .*IsInputRedirected.*$',''
+$menu=[scriptblock]::Create($menuSource.Replace('Clear-Host','Out-Null').Replace('$consoleState=Suspend-QuickEdit','$consoleState=$null'))
+function Test-Menu([string[]]$Keys){
+ $global:menuKeys=[Collections.Queue]::new($Keys)
+ try{
+  $result=(& $menu menu -Plain | Out-String)
+  if($global:menuKeys.Count -or $result -notmatch 'Preview complete' -or $result -match '\[3\] Dry run'){throw 'Unexpected menu flow'}
+  return $result
+ }finally{$global:menuKeys=$null}
+}
+$result=Test-Menu @('1','c','','q')
+if($result -notmatch 'still open' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must only allow preview'}
+$global:busy=$false
+if((Test-Menu @('1','','q')) -match 'REVIEW CHANGES'){throw 'Enter must go back'}
+if((Test-Menu @('1','c','q','','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
+if(!(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Menu preview changed files'}
 $global:busy=$true
 if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}
 if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){throw 'Code filter failed'}

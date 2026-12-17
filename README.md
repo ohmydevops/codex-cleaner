@@ -24,7 +24,13 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 s=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$s"
 ```
 
-Start with **3** for a dry run, even while Codex is running. It skips unverified custom storage and reports a partial estimate. **1** previews reset, **2** restores a backup and **4** opens selective cleanup. **R** refreshes folder sizes and available space. Full reset clears local chats and sidebar references. It deletes `auth.json` **without backing it up**, even if you choose a backup. You may need to sign in again. A backup on the same drive uses roughly the space you recover.
+**1** previews a full reset, even while Codex is open. The chart shows current disk usage. The preview estimates how much space you could free with and without a backup. It skips unverified custom storage.
+
+Press **Enter** to go back. To continue, close Codex and its CLI, then press **C** to scan again, review the updated totals and choose a backup. Only typing `RESET` starts the reset.
+
+**2** restores a backup. **3** opens selective cleanup. **R** refreshes the chart.
+
+Full reset clears local chats and sidebar references. It deletes `auth.json` **without backing it up**, even if you choose a backup. You may need to sign in again. A backup on the same drive uses roughly the space you recover.
 
 The tool checks local storage at startup and again before changes. A version update alone does not block cleanup. If verification fails, the affected operation stops and reports why.
 
