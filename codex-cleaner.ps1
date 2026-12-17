@@ -110,6 +110,154 @@ function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
  return $false
 }
 $profileId='Windows / Codex local files v2'
+function Initialize-WindowsSQLite {
+ if('CodexCleaner.WindowsSQLite' -as [type]){return}
+ $dll=Join-Path ([Environment]::SystemDirectory) 'winsqlite3.dll'
+ if(![IO.File]::Exists($dll)){throw 'Windows SQLite is unavailable. Cannot verify databases.'}
+ # Bind only the system DLL. Use UTF-8 filenames and UTF-16 SQL on both PowerShell editions.
+ $code=@'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace CodexCleaner {
+ public sealed class WindowsSQLite : IDisposable {
+  const string Library = @"__WINDOWS_SQLITE__";
+  const CallingConvention C = CallingConvention.Cdecl;
+  [DllImport(Library, CallingConvention=C)] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
+  [DllImport(Library, CallingConvention=C)] static extern int sqlite3_close(IntPtr db);
+  [DllImport(Library, CallingConvention=C)] static extern IntPtr sqlite3_errmsg16(IntPtr db);
+  [DllImport(Library, CallingConvention=C, CharSet=CharSet.Unicode, ExactSpelling=true)]
+  static extern int sqlite3_prepare16_v2(IntPtr db, string sql, int length, out IntPtr statement, IntPtr tail);
+  [DllImport(Library, CallingConvention=C)] static extern int sqlite3_step(IntPtr statement);
+  [DllImport(Library, CallingConvention=C)] static extern int sqlite3_finalize(IntPtr statement);
+  [DllImport(Library, CallingConvention=C)] static extern IntPtr sqlite3_column_text16(IntPtr statement, int column);
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct FileInfoNative {
+   public uint Attributes;
+   public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Modified;
+   public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+  }
+  [DllImport("kernel32.dll")] static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoNative info);
+  public static void CheckLinks(FileStream stream) {
+   FileInfoNative info;
+   if(!GetFileInformationByHandle(stream.SafeFileHandle, out info) || info.Links != 1)
+    throw new IOException("Linked or unreadable file: " + stream.Name);
+  }
+
+  IntPtr db;
+  FileStream guard;
+  public WindowsSQLite(string path, bool writable) {
+   try {
+    // Read-only checks keep writers out. Only an existing staged copy is opened for writes.
+    guard = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    CheckLinks(guard);
+    if(writable){guard.Dispose(); guard=null;}
+    const int ReadOnly=1, ReadWrite=2, UriFlag=64;
+    string name = writable ? path : new Uri(path).AbsoluteUri + "?immutable=1";
+    int flags = writable ? ReadWrite : ReadOnly | UriFlag;
+    Check(sqlite3_open_v2(Encoding.UTF8.GetBytes(name + "\0"), out db, flags, IntPtr.Zero));
+    Query("PRAGMA trusted_schema=OFF");
+    if(Query("PRAGMA trusted_schema")!="0") throw new IOException("Windows SQLite does not support trusted_schema.");
+   } catch {Dispose(); throw;}
+  }
+  void Check(int rc) {
+   if(rc!=0) throw new IOException("SQLite " + rc + ": " + (db==IntPtr.Zero ? "open failed" : Marshal.PtrToStringUni(sqlite3_errmsg16(db))));
+  }
+  // Statements either return one scalar or no rows. Multiple integrity errors must fail closed.
+  public string Query(string sql) {
+   if(db==IntPtr.Zero) throw new ObjectDisposedException("SQLite");
+   IntPtr stmt;
+   Check(sqlite3_prepare16_v2(db, sql, -1, out stmt, IntPtr.Zero));
+   if(stmt==IntPtr.Zero) throw new IOException("Empty SQLite statement.");
+   try {
+    int rc=sqlite3_step(stmt);
+    string result=null;
+    if(rc==100){
+     result=Marshal.PtrToStringUni(sqlite3_column_text16(stmt,0));
+     rc=sqlite3_step(stmt);
+     if(rc==100) throw new IOException("Unexpected SQLite result rows.");
+    }
+    if(rc!=101) Check(rc);
+    return result;
+   } finally {sqlite3_finalize(stmt);}
+  }
+  public void Dispose() {
+   if(db!=IntPtr.Zero){sqlite3_close(db); db=IntPtr.Zero;}
+   if(guard!=null){guard.Dispose(); guard=null;}
+  }
+  public static void ReplaceLog(string stage, string file) { File.Replace(stage,file,null); }
+ }
+}
+'@
+ Add-Type -TypeDefinition $code.Replace('__WINDOWS_SQLITE__',$dll)
+}
+
+function Assert-Schema($Db,[string]$Name){
+ # Preserve the compact JSON representation used by the existing schema hashes.
+ $sql=@'
+SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql))
+FROM (SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name)
+'@
+ $rows=$Db.Query($sql)
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($rows))).Replace('-','')}
+ finally{$sha.Dispose()}
+ $expected=$profiles[$Name]
+ if($Db.Query('PRAGMA user_version') -ne [string]$expected[0] -or $hash -ne $expected[1]){throw "Unexpected SQLite schema in $Name"}
+}
+
+function Read-Database([string]$Path,[string]$Name){
+ if($Name -cnotin $profiles.Keys){throw "Unknown database or SQLite sidecar $Name (close Codex)"}
+ if(!(Test-Physical $Path) -or ![IO.File]::Exists($Path)){throw "Missing or linked database $Name"}
+ $db=[CodexCleaner.WindowsSQLite]::new($Path,$false)
+ try{
+  Assert-Schema $db $Name
+  if($Action -ne 'check' -and $db.Query('PRAGMA quick_check') -cne 'ok'){throw "Damaged $Name"}
+  if($Name -ceq 'logs_2.sqlite'){
+   if($db.Query("SELECT count(*) FROM logs WHERE typeof(ts)!='integer' OR ts<=0 OR ts>CAST(strftime('%s','now') AS INTEGER)+86400") -ne '0'){throw 'Unexpected log timestamps'}
+   return @{
+    old=[long]$db.Query("SELECT count(*) FROM logs WHERE ts < $cutoff")
+    free=([long]$db.Query('PRAGMA freelist_count'))*([long]$db.Query('PRAGMA page_size'))
+   }
+  }
+ }finally{$db.Dispose()}
+}
+
+function Compress-DiagnosticLog($Report,[string]$Snapshot,[long]$Cutoff){
+ $name='logs_2.sqlite'
+ $file=Join-Path $base $name
+ $stage=$file+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+ $original=Get-Digest $file
+ if($Snapshot -ne '-' -and (Get-Digest (Join-Path $Snapshot '0.bin')) -ne $original){throw 'Original changed since backup'}
+ if(!$Report.old -and !$Report.free){throw 'No maintenance needed'}
+ [IO.File]::Copy($file,$stage,$false)
+ try{
+  if(!(Test-Physical $stage) -or (Get-Digest $stage) -ne $original){throw 'Log database changed'}
+  $db=[CodexCleaner.WindowsSQLite]::new($stage,$true)
+  try{
+   Assert-Schema $db $name
+   $journal=$db.Query('PRAGMA journal_mode')
+   if($journal -cnotin 'wal','delete' -or $db.Query('PRAGMA journal_mode=DELETE') -cne 'delete'){throw 'Unexpected journal mode'}
+   $count=[long]$db.Query('SELECT count(*) FROM logs')
+   $null=$db.Query("DELETE FROM logs WHERE ts < $Cutoff")
+   if([long]$db.Query('SELECT changes()') -ne $Report.old){throw 'Unexpected log count'}
+   $null=$db.Query('VACUUM')
+   if($db.Query("PRAGMA journal_mode=$journal") -cne $journal){throw 'Journal mode changed'}
+   Assert-Schema $db $name
+   if($db.Query('PRAGMA integrity_check') -cne 'ok' -or [long]$db.Query('SELECT count(*) FROM logs') -ne ($count-$Report.old)){throw 'Log verification failed'}
+  }finally{$db.Dispose()}
+  if(!(Test-Physical $file) -or (Get-Digest $file) -ne $original -or (Test-Open)){throw 'Log database changed or Codex reopened'}
+  foreach($suffix in '-wal','-shm','-journal'){
+   if((Test-Path -LiteralPath ($file+$suffix)) -or (Test-Path -LiteralPath ($stage+$suffix))){throw 'Log database is busy'}
+  }
+  [CodexCleaner.WindowsSQLite]::ReplaceLog($stage,$file)
+ }finally{if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
+}
+
 function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Full=($Mode -in 'menu','check','scan','reset','dry-run','database')){
  if($env:USERPROFILE -ne [Environment]::GetFolderPath('UserProfile') -or
     $env:APPDATA -ne [Environment]::GetFolderPath('ApplicationData') -or
@@ -134,10 +282,13 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
  $dbs=@(foreach($item in (Get-ChildItem -LiteralPath $base -Force)){
   if($item.Name -ceq '.sqlite-maintenance.lock'){
    if($item.PSIsContainer -or !(Test-Physical $item.FullName)){throw 'Unexpected maintenance marker. Leave it in place.'}
+   Initialize-WindowsSQLite
    try{$probe=[IO.File]::Open($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)}
    catch{throw 'Database maintenance lock is busy or inaccessible. Close Codex and retry.'}
-   try{if($probe.Length -ne 0){throw 'Unexpected maintenance marker. Leave it in place.'}}
-   finally{$probe.Dispose()}
+   try{
+    [CodexCleaner.WindowsSQLite]::CheckLinks($probe)
+    if($probe.Length -ne 0){throw 'Unexpected maintenance marker. Leave it in place.'}
+   }finally{$probe.Dispose()}
   }elseif($item.Name -match '\.(sqlite|db)($|-)'){$item}
  })
  if((Test-Path -LiteralPath $sqlDir)){$dbs+=@(Get-ChildItem -LiteralPath $sqlDir -Force)}
@@ -149,122 +300,48 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
   } | Select-Object -First 1
   if(!$savedDb){return}
  }
- $node=(Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue).Source
- if(!$node){throw 'SQLite verification unavailable. Install Node.js with node:sqlite support.'}
- $worker=@'
-const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto')
-const {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url')
-const [root,snapshot,action,days,scope]=process.argv.slice(2)
-const profile={
- '.codex-global-state.sqlite':[1,'6fc4902af8bbfded4face7659bff9e4e189d3ae8c0fa5ae608d5c12383cf7365'],
- 'goals_1.sqlite':[0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6'],
- 'logs_2.sqlite':[0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50'],
- 'memories_1.sqlite':[0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583'],
- 'queue_1.sqlite':[0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947'],
- 'state_5.sqlite':[0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f'],
- 'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c'],
- 'turn_metadata_1.sqlite':[4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72'],
- 'sqlite/codex-dev.db':[34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2'],
- 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814']
-}
-function ensure(ok,msg){if(!ok) throw Error(msg)}
-function value(db,sql,...args){return Object.values(db.prepare(sql).get(...args))[0]}
-function verify(db,name){
- db.exec('PRAGMA trusted_schema=OFF')
- const rows=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all()
- const hash=crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex')
- const [version,expected]=profile[name]
- ensure(value(db,'PRAGMA user_version')===version && hash===expected,'Unexpected SQLite schema in '+name)
-}
-function inspect(file,name){
- const st=fs.lstatSync(file)
- ensure(st.isFile() && st.nlink===1,'Linked database '+name)
- const db=new DatabaseSync(pathToFileURL(file).href+'?immutable=1',{readOnly:true})
- try{
-  verify(db,name)
-  if(action!=='check')ensure(value(db,'PRAGMA quick_check')==='ok','Damaged '+name)
-  if(name==='logs_2.sqlite'){
-   ensure(!value(db,"SELECT count(*) FROM logs WHERE typeof(ts)!='integer' OR ts<=0 OR ts>unixepoch()+86400"),'Unexpected log timestamps')
-   return {old:value(db,'SELECT count(*) FROM logs WHERE ts < ?',cutoff),free:value(db,'PRAGMA freelist_count')*value(db,'PRAGMA page_size')}
-  }
- }finally{db.close()}
-}
-const cutoff=Math.floor(Date.now()/1000)-Number(days)*86400
-function check(){
- if(snapshot!=='-'){
-  const m=JSON.parse(fs.readFileSync(path.join(snapshot,'manifest.json'),'utf8'))
-  m.Files.forEach((f,i)=>{
-   const rel=path.relative(root,f.Path).split(path.sep).join('/')
-   if(rel.startsWith('../') || !/\.(sqlite|db)(-|$)/i.test(rel))return
-   ensure(Object.hasOwn(profile,rel),'Unexpected backup database '+rel)
-   inspect(path.join(snapshot,i+'.bin'),rel)
-  })
+ Initialize-WindowsSQLite
+ $profiles=@{
+  '.codex-global-state.sqlite'=@(1,'6fc4902af8bbfded4face7659bff9e4e189d3ae8c0fa5ae608d5c12383cf7365')
+  'goals_1.sqlite'=@(0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6')
+  'logs_2.sqlite'=@(0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50')
+  'memories_1.sqlite'=@(0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583')
+  'queue_1.sqlite'=@(0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947')
+  'state_5.sqlite'=@(0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f')
+  'thread_history_1.sqlite'=@(0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c')
+  'turn_metadata_1.sqlite'=@(4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72')
+  'sqlite/codex-dev.db'=@(34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2')
+  'sqlite/codex.db'=@(34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814')
  }
- const logsOnly=scope==='database'
- let report
- for(const prefix of ['','sqlite/']){
-  const dir=path.join(root,prefix)
-  if(prefix && !fs.existsSync(dir))continue
-  ensure(fs.lstatSync(dir).isDirectory(),'Missing or linked database directory')
-  for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
-   const rel=prefix+entry.name
-   if(rel==='.sqlite-maintenance.lock'){
-    const marker=fs.lstatSync(path.join(root,rel))
-    ensure(marker.isFile() && marker.size===0 && marker.nlink===1,'Unexpected maintenance marker. Leave it in place.')
-    continue
-   }
-   if(!prefix && !/\.(sqlite|db)($|-)/i.test(rel))continue
-   if(logsOnly && !/^logs_2\.sqlite($|-)/.test(rel))continue
-   ensure(entry.isFile() && Object.hasOwn(profile,rel),'Unknown database or SQLite sidecar '+rel+' (close Codex)')
-   const result=inspect(path.join(root,rel),rel)
-   if(result)report=result
-  }
- }
- if(logsOnly)ensure(report,'Missing logs_2.sqlite')
- return report
-}
-function compact(report){
- const name='logs_2.sqlite', file=path.join(root,name)
- const stage=file+'.'+crypto.randomUUID()+'.tmp'
- const digest=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
- const original=digest(file)
- if(snapshot!=='-')ensure(original===digest(path.join(snapshot,'0.bin')),'Original changed since backup')
- ensure(report.old || report.free,'No maintenance needed')
- fs.copyFileSync(file,stage,fs.constants.COPYFILE_EXCL)
- try{
-  ensure(digest(stage)===original,'Log database changed')
-  const db=new DatabaseSync(stage)
-  try{
-   verify(db,name)
-   const journal=value(db,'PRAGMA journal_mode')
-   ensure(['wal','delete'].includes(journal),'Unexpected journal mode')
-   db.exec('PRAGMA journal_mode=DELETE')
-   const count=value(db,'SELECT count(*) FROM logs')
-   const removed=db.prepare('DELETE FROM logs WHERE ts < ?').run(cutoff).changes
-   ensure(removed===report.old,'Unexpected log count')
-   db.exec('VACUUM')
-   ensure(value(db,'PRAGMA journal_mode='+journal)===journal,'Journal mode changed')
-   verify(db,name)
-   ensure(value(db,'PRAGMA integrity_check')==='ok' && value(db,'SELECT count(*) FROM logs')===count-removed,'Log verification failed')
-  }finally{db.close()}
-  ensure(digest(file)===original && !['-wal','-shm','-journal'].some(s=>fs.existsSync(file+s)),'Log database is busy')
-  fs.renameSync(stage,file)
- }finally{if(fs.existsSync(stage))fs.unlinkSync(stage)}
-}
-try{
- const report=check()
- if(action==='compact')compact(report)
- console.log(JSON.stringify({ok:true,...report}))
-}catch(e){console.log(JSON.stringify({ok:false,error:e.message}))}
-'@
+ $cutoff=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-86400L*$Days
  if(Test-Open){throw 'Close Codex and its CLI.'}
  if($Action -ne 'check'){Write-Host '  Checking database integrity...'}
- $result=$worker | & $node --no-warnings - $base $Snapshot $Action $Days $Mode
- if($LASTEXITCODE -ne 0 -or !$result){throw 'SQLite verification unavailable. Node.js with node:sqlite is required.'}
- $status=ConvertFrom-Json -InputObject $result
- if($status.ok -ne $true){throw "Verification failed. $($status.error)"}
+ $prefix=[IO.Path]::GetFullPath($base).TrimEnd('\')+'\'
+ if($Snapshot -ne '-'){
+  $manifest=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $Snapshot 'manifest.json')))
+  $index=0
+  foreach($entry in $manifest.Files){
+   $slot=$index
+   $index++
+   if(!$entry.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+   $rel=$entry.Path.Substring($prefix.Length).Replace('\','/')
+   if($rel -match '\.(sqlite|db)($|-)'){$null=Read-Database (Join-Path $Snapshot "$slot.bin") $rel}
+  }
+ }
+ $report=$null
+ foreach($item in $dbs){
+  $rel=$item.FullName.Substring($prefix.Length).Replace('\','/')
+  if($Mode -eq 'database' -and $rel -notmatch '^logs_2\.sqlite($|-)'){continue}
+  $result=Read-Database $item.FullName $rel
+  if($result){$report=$result}
+ }
+ if($Mode -eq 'database' -and !$report){throw 'Missing logs_2.sqlite'}
  if(Test-Open){throw 'Close Codex and its CLI.'}
- return $status
+ if($Action -eq 'compact'){
+  Compress-DiagnosticLog $report $Snapshot $cutoff
+  if(Test-Open){throw 'Codex reopened during compaction. Check the log database.'}
+ }
+ return $report
 }
 function Show-Step($Label,$Index,$Total,$Path){
  if($Interactive -and ![Console]::IsOutputRedirected){

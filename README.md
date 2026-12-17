@@ -8,6 +8,8 @@ Preview a local Codex reset on Windows. See what it would delete and how much sp
 
 ### Run in Windows PowerShell
 
+Works with Windows PowerShell 5.1 and PowerShell 7. Uses the SQLite library included with Windows.
+
 > [!WARNING]
 > This command runs the latest [PowerShell script](codex-cleaner.ps1) from main. Review it first and save important files outside the chat folders.
 
