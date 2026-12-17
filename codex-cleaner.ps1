@@ -615,16 +615,20 @@ if($Mode -eq 'menu'){
     $previewOK=$true
    }catch{Show-Line "  Preview failed. $($_.Exception.Message)" Yellow}
    Show-Line ''
-   if($previewOK){Show-Line '  [1] Review full reset   [2] Restore backup   [R] Refresh   [Q] Quit' Cyan}
-   else{Show-Line '  [2] Restore backup   [R] Refresh   [Q] Quit' Cyan}
+   if($previewOK){Show-Line '  [R] Run preview again   [1] Full reset   [2] Restore backup   [Q] Quit' Cyan}
+   else{Show-Line '  [R] Retry preview   [2] Restore backup   [Q] Quit' Cyan}
    while($true){
     $choice=Read-Host '  Choose'
     if($null -eq $choice -or $choice -eq 'q'){return}
-    if($choice -eq 'r'){break}
+    if($choice -in 'r','preview'){break}
+    if($choice -eq 'RESET' -and $previewOK){
+     Show-Line '  Choose 1 to review first. RESET only works at the final prompt.' Yellow
+     continue
+    }
     if($choice -ne '2' -and !($previewOK -and $choice -eq '1')){continue}
     try{
      if(Test-Open){
-      Show-Line '  Codex is still open. Close it and its CLI, then retry.' Yellow
+      Show-Line '  Codex is still open. Press R to preview or close Codex and its CLI.' Yellow
       continue
      }
      try{Clear-Host}catch{}
@@ -840,8 +844,11 @@ if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
  $rule='  '+('-'*66)
- $bytes=0L;$hasAuth=$false
- foreach($f in $plan){$bytes+=$f.Length;if($f.Name -eq 'auth.json'){$hasAuth=$true}}
+ $bytes=0L;$backupBytes=0L;$hasAuth=$false
+ foreach($f in $plan){
+  $bytes+=$f.Length
+  if($f.Name -eq 'auth.json'){$hasAuth=$true}else{$backupBytes+=$f.Length}
+ }
  if(!$dry){Show-Line '  FULL RESET   /   REVIEW CHANGES' Cyan}
  elseif(!$Interactive){Show-Line '  FULL RESET   /   PREVIEW' Cyan}
  Show-Line $rule DarkGray
@@ -855,8 +862,15 @@ if($reset){
  }
  Show-Line $rule DarkGray
  Show-Line '  ESTIMATED SPACE FREED' Cyan
- Show-Line ('  {0,-42}{1,24}' -f 'With backup on this drive','About 0 B')
- Show-Line ('  {0,-42}{1,24}' -f 'Without backup',"Up to $(Format-Size $bytes)") White
+ if($bytes -gt 0){
+  if($backupBytes -gt 0){
+   $net=$bytes-$backupBytes
+   $gain=if($net -lt 0.01*$bytes){'Almost no space freed'}else{"Up to $(Format-Size $net)"}
+   Show-Line "  With backup       $gain"
+   Show-Line "                    The backup uses about $(Format-Size $backupBytes) on this drive."
+  }
+  Show-Line "  Without backup    Free up to $(Format-Size $bytes). Deletion is permanent." White
+ }else{Show-Line '  No space to recover.'}
  Show-Line $rule DarkGray
  Show-Line '  Removes local chats and project links from the sidebar.' Yellow
  Show-Line '  Deletes past chat work and outputs in Documents\Codex.' Yellow
@@ -870,7 +884,7 @@ if($reset){
    $i=0
    foreach($f in $plan){$i++;Show-Step 'Would remove' $i $plan.Count $f.FullName}
    Show-Line '  Preview complete. No files changed. No backup created.' Green
-  }else{Show-Line '  Preview only. No files changed.' Green}
+  }else{Show-Line '  Preview complete. No files changed.' Green}
   return
  }
  if(!$plan.Count){Show-Line '  Nothing to reset.';return}

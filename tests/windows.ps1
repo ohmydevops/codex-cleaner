@@ -63,8 +63,8 @@ function Test-Menu([string[]]$Keys){
  $global:menuKeys=[Collections.Queue]::new($Keys)
  try{
   $result=(& $menu menu -Plain | Out-String)
-  if($global:menuKeys.Count -or $result -notmatch 'Preview only' -or $result -notmatch 'ESTIMATED SPACE FREED' -or
-     $result -notmatch '\[1\] Review full reset' -or $result -notmatch '\[2\] Restore backup' -or
+  if($global:menuKeys.Count -or $result -notmatch 'Run preview again' -or $result -notmatch 'Preview complete' -or $result -notmatch 'ESTIMATED SPACE FREED' -or
+     $result -notmatch '\[1\] Full reset' -or $result -notmatch '\[2\] Restore backup' -or
      $result -match 'Selective cleanup|Toggle|Would remove|\[3\]'){throw 'Unexpected menu flow'}
   return $result
  }finally{$global:menuKeys=$null}
@@ -72,10 +72,12 @@ function Test-Menu([string[]]$Keys){
 $result=Test-Menu @('q')
 if($result -match 'REVIEW CHANGES' -or $result -notmatch 'Pasted images \(Temp\)'){throw 'Expected automatic preview'}
 if(!(& $tool paths -Plain | Select-String -SimpleMatch 'codex-clipboard-<UUID>.png')){throw 'Missing Temp explanation'}
-$result=Test-Menu @('1','q')
-if($result -notmatch 'still open' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must only allow preview'}
+$result=Test-Menu @('1','r','q')
+if($result -notmatch 'still open. Press R to preview' -or $result -match 'REVIEW CHANGES' -or ([regex]::Matches($result,'Preview complete')).Count -ne 2){throw 'Open Codex must only allow preview'}
 $global:busy=$false
-if((Test-Menu @('3','','q')) -match 'REVIEW CHANGES'){throw 'Unexpected action'}
+$result=Test-Menu @('3','','RESET','q')
+if($result -match 'REVIEW CHANGES|About 0 B' -or $result -notmatch 'Choose 1 to review first'){throw 'Unexpected action'}
+if($result -notmatch 'Almost no space freed' -or $result -notmatch 'The backup uses about' -or $result -notmatch 'Deletion is permanent'){throw 'Unclear backup estimate'}
 if(([regex]::Matches((Test-Menu @('r','q')),'FULL RESET PREVIEW')).Count -ne 2){throw 'Refresh failed'}
 if((Test-Menu @('1','q','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
 if((Test-Menu @('1','n','','q')) -notmatch 'cannot undo(.|\n)*Cancelled'){throw 'Empty confirmation should cancel'}

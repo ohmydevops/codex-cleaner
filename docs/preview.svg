@@ -19,14 +19,15 @@
 <g text-anchor="end">
 <text x="858" y="211">3.5 GB</text><text x="858" y="241">1.4 GB</text><text x="858" y="271">1 GB</text><text x="858" y="301">900 MB</text><text x="858" y="331">700 MB</text>
 </g>
-<text x="40" y="379" fill="#65e5ff">ESTIMATED SPACE FREED</text>
-<text x="40" y="408">With backup on this drive</text><text x="858" y="408" text-anchor="end">About 0 B</text>
-<text x="40" y="434">Without backup</text><text x="858" y="434" text-anchor="end">Up to 7.5 GB</text>
+<text x="40" y="373" fill="#65e5ff">ESTIMATED SPACE FREED</text>
+<text x="40" y="396">With backup</text><text x="266" y="396">Almost no space freed</text>
+<text x="266" y="417" fill="#c6d9eb">The backup uses about 7.5 GB on this drive.</text>
+<text x="40" y="439">Without backup</text><text x="266" y="439">Free up to 7.5 GB. Deletion is permanent.</text>
 <g fill="#ffce78" font-size="17">
 <text x="40" y="474">Removes local chats and project links from the sidebar.</text>
 <text x="40" y="496">Deletes past chat work and outputs in Documents\Codex.</text>
 <text x="40" y="518">Deletes auth.json without backup. You may need to sign in again.</text>
 </g>
-<text x="40" y="544" fill="#65e8ac">Preview only. No files changed.</text>
-<text x="40" y="580" fill="#65e5ff" xml:space="preserve">[1] Review full reset   [2] Restore backup   [R] Refresh   [Q] Quit</text>
+<text x="40" y="544" fill="#65e8ac">Preview complete. No files changed.</text>
+<text x="40" y="580" fill="#65e5ff" xml:space="preserve">[R] Run preview again   [1] Full reset   [2] Restore backup   [Q] Quit</text>
 </g></svg>

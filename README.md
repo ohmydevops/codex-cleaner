@@ -22,7 +22,7 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 
 The preview opens automatically. **R** refreshes it. **Q** quits without making changes.
 
-- **1 · Review full reset** — Close Codex and its CLI first. Review the updated file count and choose whether to back up. Enter accepts the backup. Only typing `RESET` starts deletion.
+- **1 · Full reset** — Close Codex and its CLI first. Review the updated file count and choose whether to back up. Enter accepts the backup. Only typing `RESET` starts deletion.
 - **2 · Restore backup** — Choose a backup, review the destination paths with **V** and type `RESTORE` to confirm.
 
 > [!WARNING]
