@@ -1,0 +1,24 @@
+name: Shell tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  unix:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: /bin/bash -n codex-cleaner.sh
+      - run: /bin/bash tests/unix.sh
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: powershell.exe -NoProfile -File tests/windows.ps1
+      - run: pwsh -NoProfile -File tests/windows.ps1

@@ -1,0 +1,27 @@
+set -e
+cd "$(dirname "$0")/.."
+script="$PWD/codex-cleaner.sh"
+mkdir -p .fixtures
+HOME=$(mktemp -d "$PWD/.fixtures/test unix.XXXXXXXX")
+export HOME
+export TMPDIR="$HOME/Temp" CODEX_HOME="$HOME/.codex" XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
+for mock_platform in "$(uname -s)"; do
+ if [[ $mock_platform == Linux ]]; then root="$XDG_CONFIG_HOME/Codex"; logs="$XDG_STATE_HOME/codex/logs"; else root="$HOME/Library/Application Support/Codex"; logs="$HOME/Library/Logs/Codex";fi
+ cache="$root/web/Codex/Default/Code Cache/js"
+ mkdir -p "$cache" "$logs" "$TMPDIR" "$CODEX_HOME/sessions" "$CODEX_HOME/worktrees"
+ a="$cache/a1b2c3d4a1b2c3d4_0"; b="$logs/codex-desktop-abc.log"
+ c="$TMPDIR/codex-clipboard-11111111-2222-3333-4444-555555555555.png"
+ chat="$CODEX_HOME/sessions/abc.jsonl"; project="$CODEX_HOME/worktrees/project"
+ fresh="$cache/1111111111111111_0"
+ for f in "$a" "$b" "$c" "$chat" "$project" "$fresh";do echo abc > "$f";done
+ touch -t 202001011200 "$a" "$b" "$c" "$chat" "$project"
+ bash "$script" list --top --plain
+ bash "$script" clean --clipboard <<< cancel | grep Cancelled
+ [[ -f $a && -f $b && -f $c ]]
+ if bash "$script" auto --clipboard 2>/dev/null;then exit 12;fi
+ bash "$script" auto
+ [[ ! -e $a && ! -e $b && -f $c && -f $chat && -f $project && -f $fresh ]]
+ bash "$script" clean --clipboard <<< DELETE | grep Removed
+ [[ ! -e $c && -f $chat && -f $project && -f $fresh ]]
+ echo "PASS: $mock_platform fixtures"
+done

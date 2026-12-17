@@ -1,0 +1,30 @@
+$ErrorActionPreference='Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+$tool=(Resolve-Path codex-cleaner.ps1).Path
+$root=Join-Path $PWD ('.fixtures\win '+[guid]::NewGuid().ToString())
+$env:USERPROFILE=$root;$env:CODEX_HOME="$root\.codex";$env:TEMP="$root\Temp";$env:LOCALAPPDATA="$root\local";$env:APPDATA="$root\roaming"
+$cache="$env:APPDATA\Codex\web\Codex\Default\Code Cache\js"
+$logs="$env:LOCALAPPDATA\Codex\Logs"
+$project="$root\.codex\worktrees\project"
+$chat="$root\.codex\sessions\test.jsonl"
+$a="$cache\aaaaaaaaaaaaaaaa_0"; $b="$logs\codex-desktop-abc.log"
+$c="$env:TEMP\codex-clipboard-11111111-2222-3333-4444-555555555555.png"
+$fresh="$cache\bbbbbbbbbbbbbbbb_0"
+foreach($p in $a,$b,$c,$chat,$project,$fresh){
+ $null=New-Item -ItemType File -Path $p -Force -Value 'content'
+ if($p -ne $fresh){$file=Get-Item -LiteralPath $p;$file.CreationTimeUtc=[datetime]::UtcNow.AddDays(-50);$file.LastWriteTimeUtc=$file.CreationTimeUtc}
+}
+function Get-Process {param($Name,$ErrorAction) if($global:busy){'Codex'}}
+function Read-Host {param($Prompt) $global:answer}
+$global:busy=$true
+try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
+$global:busy=$false
+$global:answer='cancel'
+& $tool clean -Clipboard -Plain -Top | Select-Object -Last 4
+if(!(Test-Path $a) -or !(Test-Path $b) -or !(Test-Path $c)){throw 'cancel failed'}
+& $tool auto -Plain | Select-Object -Last 1
+if((Test-Path $a) -or (Test-Path $b) -or !(Test-Path $c)){throw 'auto failed'}
+$global:answer='DELETE'
+& $tool clean -Plain -Clipboard | Select-Object -Last 1
+if((Test-Path $c) -or !(Test-Path $fresh) -or !(Test-Path $chat) -or !(Test-Path $project)){throw 'selection failed'}
+'PASS'
