@@ -1,6 +1,6 @@
 # Codex Cleaner
 
-[English](README.md) · [دانلود ZIP](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip)
+[راهنمای انگلیسی](README.md) · [دریافت فایل فشرده](https://github.com/ohmydevops/codex-cleaner/archive/refs/heads/main.zip) · [نتایج آزمون‌ها](https://github.com/ohmydevops/codex-cleaner/actions)
 
 کش و لاگ‌های قدیمی را بررسی کنید، داده‌های محلی کدکس را ریست کنید یا بکاپ را برگردانید. فایل‌های پروژه، اسکیل‌ها و `config.toml` حفظ می‌شوند.
 
