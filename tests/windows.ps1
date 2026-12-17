@@ -18,14 +18,21 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
  if($p -ne $fresh){$file=Get-Item -LiteralPath $p;$file.CreationTimeUtc=[datetime]::UtcNow.AddDays(-50);$file.LastWriteTimeUtc=$file.CreationTimeUtc}
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
-function Get-Process {param($Name,$ErrorAction) if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
+function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'Unexpected process check'};if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
+function Get-AppxPackage {param($Name,$ErrorAction) $global:packageChecked=$true}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
  if($Prompt -like '*Back up every*'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
  $global:answer
 }
+$global:forbidProbe=$true
 if(!(& $tool dry-run -Plain | Select-String 'Actual change 0 B')){throw 'Dry run failed'}
+$env:CODEX_SQLITE_HOME="$root\other"
+if(!(& $tool dry-run -Plain | Select-String 'Partial estimate')){throw 'Custom dry run failed'}
+$env:CODEX_SQLITE_HOME=''
+$global:forbidProbe=$false
+if($global:packageChecked){throw 'Dry run queried the desktop package'}
 foreach($mode in 'auto','check','database','clean','reset'){
  try{& $tool $mode -Plain | Out-Null;throw "Did not block $mode"}catch{if($_.Exception.Message -notlike '*Storage paths differ*'){throw}}
 }

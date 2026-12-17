@@ -54,16 +54,20 @@ if [[ $mode == menu ]]; then
   [[ $TERM == dumb ]] || printf '\033[2J\033[H'
   if [[ $view == home ]]; then
    printf '%s  CODEX CLEANER   /   Local data%s\n\n' "$a" "$z"
-   printf '  Reset includes chats, sign-in and previous chat work and outputs.\n'
    if [[ -t 1 && $plain == 0 ]];then
-    (while :; do for frame in '|' '/' '-' '\';do printf '\r  %s Checking Codex storage...' "$frame"; sleep 0.1;done;done) &
+    printf '  | Checking storage and compatibility...'
+    (while :; do for frame in '/' '-' '\' '|';do printf '\r  %s Checking storage and compatibility...' "$frame"; sleep 0.1;done;done) &
     spin=$!
-    status=$(codex_cleaner check --plain 2>&1)
+    status=$(codex_cleaner check --interactive 2>&1)
     kill "$spin" 2>/dev/null; wait "$spin" 2>/dev/null
-    printf '\r                                      \r'
-   else status=$(codex_cleaner check --plain 2>&1);fi
+    printf '\r                                              \r'
+   else status=$(codex_cleaner check --interactive --plain 2>&1);fi
    printf '%s\n' "$status"
-   printf '  [1] Preview full reset    [2] Restore backup\n  [3] Dry run               [4] More options    [Q] Quit\n  Choose > '
+   printf '\n%s  [1] Preview full reset      Review files and backup options\n  [2] Restore backup          Verify and recover saved files\n%s' "$b" "$z"
+   printf '%s  [3] Dry run                 Simulate reset without changes%s\n' "$g" "$z"
+   printf '  [4] More options            Select caches, logs and images\n\n'
+   printf '%s  Reset includes chats, sign-in, work and final chat outputs.%s\n' "$y" "$z"
+   printf '  Backups default to yes. Cloud data stays intact.\n  [R] Refresh     [Q] Quit\n  Choose > '
    read -r choice || break
    case $choice in 1) view=reset;;2) view=restore;;3) view=dry-run;;4) view=panel;;q|Q) break;;esac
    continue
@@ -126,7 +130,7 @@ running(){
  local procs
  procs=$(ps -A -o comm=) || return 0
  [[ -n $procs ]] || return 0
- grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server|codex helper.*)$' <<< "$procs"
+ grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server?|codex helper.*)$' <<< "$procs"
  [[ $? != 1 ]]
 }
 meta(){
@@ -136,10 +140,12 @@ meta(){
 vault="$HOME/.codex-cleaner-backups"
 chats="$HOME/Documents/Codex"
 groups=(sessions archived_sessions cache sqlite dictation-history)
-chat_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}/[[:alnum:]_-]+/(work|outputs)/.+'
+chat_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}/[^./[:space:]]+/(work|outputs)/.+'
 session_re='^(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9-]{36}[.]jsonl([.]zst)?$'
 script_path=$0
 [[ $script_path == /* ]] || script_path="$PWD/$script_path"
+launch_dir=$(pwd -P) || die 'Cannot verify working directory.'
+script_dir=$(cd -P -- "${script_path%/*}" && pwd -P) || die 'Cannot verify script path.'
 root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json([.]lock)?|auth[.]lock|cap_sid|installation_id|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite(-(wal|shm|journal))?)$'
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 log_re='^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+[.]log$'
@@ -161,6 +167,7 @@ allowed(){
  parent=${f%/*}
  while [[ -n $parent && $parent != "$HOME" ]]; do
   [[ ! -e $parent/.git && ! -L $parent/.git && ! -e $parent/.hg && ! -e $parent/.svn ]] || return 1
+  [[ ! -f $parent/HEAD || ! -d $parent/objects || ! -d $parent/refs ]] || return 1
   parent=${parent%/*}
  done
  if [[ $f == "$web/"* ]]; then
@@ -178,7 +185,7 @@ allowed(){
   [[ $rel =~ $chat_re ]] || return 1
   local rest=${rel#*/} date=${rel%%/*}
   local folder="$chats/$date/${rest%%/*}"
-  [[ $PWD/ != "$folder/"* && $script_path != "$folder/"* ]]
+  [[ $launch_dir/ != "$folder/"* && $script_dir/ != "$folder/"* ]]
  else return 1;fi
 }
 digest(){
@@ -193,7 +200,7 @@ verify_storage(){
  for p in "$web" "$logs";do
   physical "$p" && [[ ! -e $p || ( -d $p && -O $p ) ]] || die "Unsafe storage path: $p"
  done
- running && die 'Close Codex and its CLI or check process visibility.'
+ running && die '  READ ONLY   Close Codex or check process visibility. Dry run is available.'
  ((scope)) || return 0
  ! custom_state && physical "$base" && [[ -d $base && -O $base ]] || die 'Cannot verify default Codex home.'
  physical "$chats" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
@@ -246,7 +253,30 @@ if source:
             inspect(Path(source)/(str(i)+'.bin'),str(Path(path).relative_to(base)))
 PY
 }
+overview(){
+ local folders=("$base/sessions" "$base/archived_sessions" "$web" "$chats" "$logs" "$vault")
+ local names=('Chats' 'Archives' 'Browser data' 'Documents/Codex' 'Desktop logs' 'Local backups')
+ local sizes=() max=1 i j n kb free bar total=0
+ for ((i=0;i<${#folders[@]};i++));do
+  n=0
+  if [[ -d ${folders[i]} ]] && physical "${folders[i]}";then
+   kb=$(du -skx "${folders[i]}" 2>/dev/null | awk 'NR==1{print $1}') && [[ $kb =~ ^[0-9]+$ ]] && n=$kb
+  fi
+  sizes[i]=$n; ((total+=n)); ((n>max)) && max=$n
+ done
+ free=$(df -Pk "$HOME" | awk 'END{printf "%.2f GB free",$4*1024/1e9}')
+ printf '  ----------------------------------------------------------------\n'
+ printf '  %-40s %23s\n' "$(awk -v k="$total" 'BEGIN{printf "%.2f GB in listed folders",k*1024/1e9}')" "$free"
+ printf '  ----------------------------------------------------------------\n'
+ for ((i=0;i<${#folders[@]};i++));do
+  n=${sizes[i]};bar=''
+  for ((j=0;j<24;j++));do if ((j*max<24*n));then bar=$bar'#';else bar=$bar'.';fi;done
+  printf '  %-22s  %s  %14s\n' "${names[i]}" "$bar" "$(awk -v k="$n" 'BEGIN{printf "%.2f MB",k*1024/1e6}')"
+ done
+ printf '  Folder sizes include files that reset keeps.\n  ----------------------------------------------------------------\n'
+}
 if [[ $mode == check ]];then
+ ((interactive)) && overview
  verify_storage 1
  echo '  Storage verified. Files will be rechecked before changes.'
  exit 0
@@ -292,6 +322,7 @@ snapshot(){
 }
 restore_snapshot(){
  local sets=() targets=() checks=() current=() dir f hash i=0 pick stage
+ local parent details dev j volumes=() folders=() sizes=() counts=()
  physical "$vault" && [[ -d $vault && -O $vault ]] || die 'No backup directory.'
  for dir in "$vault"/*; do
   [[ ${dir##*/} =~ ^[0-9]{8}-[0-9]{6}-[a-zA-Z0-9]{8}$ && -f $dir/manifest ]] && physical "$dir/manifest" || continue
@@ -308,6 +339,14 @@ restore_snapshot(){
   [[ $reset == 0 || $reset == 1 ]] || die 'Invalid backup.'
   while IFS=$'\t' read -r hash f; do
    allowed "$f" "$reset" && [[ $hash =~ ^[0-9a-f]{64}$ && -f $dir/$i.bin ]] && physical "$dir/$i.bin" && [[ $(digest "$dir/$i.bin") == "$hash" ]] || die "Invalid path or damaged backup: $f"
+   parent=${f%/*}
+   while [[ -n $parent && ! -d $parent ]];do parent=${parent%/*};done
+   [[ -n $parent ]] && details=$(meta "$parent") || die 'Cannot locate target volume.'
+   read -r _ _ _ dev _ <<< "$details"
+   for ((j=0;j<${#volumes[@]};j++));do [[ ${volumes[j]} == "$dev" ]] && break;done
+   volumes[j]=$dev;folders[j]=$parent
+   details=$(meta "$dir/$i.bin") || die 'Cannot measure restore files.'
+   ((sizes[j]+=${details%% *},counts[j]++))
    if [[ -e $f ]]; then
     [[ -f $f && -O $f ]] || die "Unsafe destination: $f"
     paths+=("$f")
@@ -333,11 +372,16 @@ restore_snapshot(){
  read -r answer; [[ $answer == RESTORE ]] || exit 0
  verify_storage "$reset" "$dir"
  ((backup)) && snapshot
+ for ((j=0;j<${#volumes[@]};j++));do
+  check_space "${folders[j]}" "${sizes[j]}" "${counts[j]}"
+ done
  verify_storage "$reset" "$dir"
+ running && die 'Close Codex first.'
+ trap 'if [[ -n $stage && -f $stage && ! -L $stage ]];then command rm -f -- "$stage";fi' EXIT
  for ((i=0;i<${#targets[@]};i++)); do
   f=${targets[i]}
   allowed "$f" "$reset" && mkdir -p "${f%/*}" || die 'Unsafe destination.'
-  stage=$(mktemp "$f.restore.XXXXXXXX") || die 'Could not stage restore.'
+  stage=$(mktemp "${f%/*}/.codex-restore.XXXXXXXX") || die 'Could not stage restore.'
   cp -p "$dir/$i.bin" "$stage" && [[ $(digest "$stage") == "${checks[i]}" ]] || die "Staging failed: $f"
   allowed "$f" "$reset" || die 'Destination changed.'
   if [[ -n ${current[i]} ]];then
@@ -345,13 +389,15 @@ restore_snapshot(){
   else
    [[ ! -e $f ]] && mv -n "$stage" "$f" && [[ ! -e $stage ]] || die "New destination: $f"
   fi
+  stage=''
   [[ $(digest "$f") == "${checks[i]}" ]] || die "Restore incomplete: $f"
   printf '  [Restored %s/%s] %q\n' "$((i+1))" "${#targets[@]}" "$f"
  done
+ trap - EXIT
  printf '  Restored and verified %s files.\n' "$i"
 }
 if [[ $mode == paths ]]; then
- for p in "$base" "${CODEX_SQLITE_HOME:-$base}" "$base/log" "$web" "$logs" "$tmp" "$vault"; do
+ for p in "$base" "${CODEX_SQLITE_HOME:-$base}" "$base/log" "$web" "$logs" "$tmp" "$chats" "$vault"; do
   status='missing or linked'; [[ -d $p ]] && physical "$p" && status=found
   printf '  [%s] %s\n' "$status" "$p"
  done
@@ -380,7 +426,11 @@ measure(){
  totals[idx]=$((totals[idx]+kb*1024))
 }
 if ((reset)); then
- custom_state && die 'Reset requires default Codex home, SQLite and log paths.'
+ skip_home=0
+ if custom_state;then
+  [[ $mode == dry-run ]] || die 'Reset requires default Codex home, SQLite and log paths.'
+  skip_home=1; echo '  Partial estimate. Custom Codex storage excluded.'
+ fi
  if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
  printf '%s  FULL LOCAL RESET | all ages, including CLI and desktop data\n%s' "$y" "$z"
  printf '  Removes CLI and desktop chats, archives, databases, auth.json,\n  browser cache, CLI and desktop logs and Codex clipboard PNGs.\n'
@@ -390,14 +440,21 @@ if ((reset)); then
   local path=$1 details bytes mt ino dev uid links ct
   [[ -f $path && ! -L $path && -O $path ]] || return
   allowed "$path" 1 || return
-  details=$(meta "$path") || die "Could not read $path"
+  if ! details=$(meta "$path");then
+   [[ $mode == dry-run ]] || die "Could not read $path"
+   printf '  Skipped unreadable file: %q\n' "$path";return
+  fi
   read -r bytes mt ino dev uid links ct <<< "$details"
   ((links==1 && uid==EUID)) || return
   paths[count]=$path; stamps[count]=$details
   ((count++)); ((eligible+=bytes))
+  if [[ -t 1 && $plain == 0 ]] && ((count%100==0));then printf '\r  Scanning local files... %s' "$count";fi
  }
- for root in "$base" "$web" "$logs" "$tmp";do printf '  %q\n' "$root";done
- for p in "$base"/* "$base"/.codex-global-state* "$base/log/codex-tui.log" "$tmp"/codex-clipboard-*.png; do reset_file "$p"; done
+ for root in "$base" "$web" "$logs" "$tmp" "$chats";do printf '  %q\n' "$root";done
+ if ((!skip_home));then
+  for p in "$base"/* "$base"/.codex-global-state* "$base/log/codex-tui.log"; do reset_file "$p"; done
+ else groups=();fi
+ for p in "$tmp"/codex-clipboard-*.png;do reset_file "$p";done
  for root in "${groups[@]}" "$web" "$logs" "$chats";do
   [[ $root == /* ]] || root="$base/$root"
   [[ -d $root ]] && physical "$root" || continue
@@ -406,9 +463,13 @@ if ((reset)); then
    if [[ $p == SCAN_OK ]];then scanned=1;break;fi
    if [[ $root == "$base/sessions" || $root == "$base/archived_sessions" ]] && [[ $mode == reset ]] && ! allowed "$p" 1;then die 'Unrecognized session file.';fi
    reset_file "$p"
-  done < <(find "$root" -name .git -prune -o -type f -print0 && printf 'SCAN_OK\0')
-  ((scanned)) || die "Incomplete scan: $root"
+  done < <(find "$root" -xdev -name .git -prune -o -type f -print0 && printf 'SCAN_OK\0')
+  if ((!scanned));then
+   [[ $mode == dry-run ]] || die "Incomplete scan: $root"
+   printf '  Partial estimate. Could not read all of %q\n' "$root"
+  fi
  done
+ [[ -t 1 && $plain == 0 ]] && printf '\r                                        \r'
  printf '  %s files / %s\n' "$count" "$(size "$eligible")"
  echo '  With a local backup, net space recovered is about 0 B.'
  if [[ $mode == dry-run ]]; then
@@ -616,6 +677,7 @@ if [[ $mode == clean || $mode == reset ]]; then
  if ((backup));then snapshot;fi
 fi
 verify_storage "$reset"
+running && die 'Close Codex first.'
 removed=0; bytes=0
 for ((i=0;i<count;i++)); do
  p=${paths[i]}

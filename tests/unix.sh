@@ -27,6 +27,8 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
  bash "$script" dry-run | grep 'Actual change 0 B'
+ CODEX_SQLITE_HOME="$HOME/custom" bash "$script" dry-run | grep 'Partial estimate'
+ bash "$script" check --interactive | grep 'listed folders'
  bash "$script" check
  echo unrecognized > "$CODEX_HOME/unknown.sqlite"
  for mode in reset check; do

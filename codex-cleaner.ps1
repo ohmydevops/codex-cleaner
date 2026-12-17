@@ -84,7 +84,7 @@ function Test-Target([string]$Path,[bool]$Full){
  if(![IO.Path]::IsPathRooted($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path -or $Path.Substring(2).Contains(':') -or $Path -match '\\(\.git|worktrees|archived_worktrees)(\\|$)'){return $false}
  $dir=[IO.Path]::GetDirectoryName($Path)
  while($dir -and $dir -ne $env:USERPROFILE){
-  if([IO.Directory]::Exists($dir) -and (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -or [IO.Directory]::Exists($dir+'\.git') -or [IO.File]::Exists($dir+'\.git'))){return $false}
+  if([IO.Directory]::Exists($dir) -and (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -or [IO.Directory]::Exists($dir+'\.git') -or [IO.File]::Exists($dir+'\.git') -or ([IO.File]::Exists($dir+'\HEAD') -and [IO.Directory]::Exists($dir+'\objects') -and [IO.Directory]::Exists($dir+'\refs')))){return $false}
   $dir=[IO.Path]::GetDirectoryName($dir)
  }
  if($Full -and (Test-ChatFile $Path)){return $true}
@@ -126,7 +126,14 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
  if((Test-Path -LiteralPath $sqlDir) -and !(Test-Physical $sqlDir)){throw 'Linked SQLite folder.'}
  $dbs=@(Get-ChildItem -LiteralPath $base -Force | Where-Object Name -Match '\.(sqlite|db)($|-)')
  if((Test-Path -LiteralPath $sqlDir)){$dbs+=@(Get-ChildItem -LiteralPath $sqlDir -Force)}
- if(!$dbs.Count -and $Snapshot -eq '-' -and $Mode -ne 'database'){return}
+ if(!$dbs.Count -and $Mode -ne 'database'){
+  if($Snapshot -eq '-'){return}
+  $manifest=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $Snapshot 'manifest.json')))
+  $savedDb=$manifest.Files | Where-Object {
+   $_.Path.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase) -and $_.Path -match '\.(sqlite|db)($|-)'
+  } | Select-Object -First 1
+  if(!$savedDb){return}
+ }
  $node=(Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue).Source
  if(!$node){throw 'SQLite verification unavailable. Install Node.js with node:sqlite support.'}
  $worker=@'
@@ -368,9 +375,9 @@ function Restore-Snapshot {
   $p=$file.Path
   $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p))
   if(!(Test-Target $p $m.Reset)){throw "Destination changed: $p"}
-  $stage=$p+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
-  [IO.File]::Copy((Join-Path $dir "$i.bin"),$stage,$false)
+  $stage=Join-Path ([IO.Path]::GetDirectoryName($p)) ([IO.Path]::GetRandomFileName())
   try{
+   [IO.File]::Copy((Join-Path $dir "$i.bin"),$stage,$false)
    if((Get-Digest $stage) -ne $file.Hash){throw "Invalid staged copy: $p"}
    if($known[$p]){
     if(!(Test-Physical $p) -or (Get-Digest $p) -ne $known[$p]){throw "Destination changed: $p"}
@@ -383,23 +390,70 @@ function Restore-Snapshot {
  }
  Write-Host "  Restored and verified $i files."
 }
+function Measure-LocalFolder([string]$Path,[string]$Filter='*',[bool]$Recurse=$true){
+ if(!(Test-Physical $Path)){return 0L}
+ $pending=New-Object 'System.Collections.Generic.Stack[IO.DirectoryInfo]'
+ $pending.Push([IO.DirectoryInfo]::new($Path))
+ $size=0L
+ while($pending.Count){
+  $dir=$pending.Pop()
+  try{
+   foreach($item in $dir.GetFileSystemInfos($Filter)){
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+    if($item -is [IO.FileInfo]){$size+=$item.Length}
+    elseif($Recurse){$pending.Push($item)}
+   }
+  }catch{continue}
+ }
+ return $size
+}
+function Get-Overview {
+ $data=[ordered]@{
+  'Chats and archives'=(Measure-LocalFolder "$base\sessions")+(Measure-LocalFolder "$base\archived_sessions")
+  'Databases'=(Measure-LocalFolder $base '*.sqlite*' $false)+(Measure-LocalFolder "$base\sqlite")
+  'Browser data'=(Measure-LocalFolder $web)
+  'Clipboard images'=(Measure-LocalFolder $env:TEMP 'codex-clipboard-*.png' $false)
+  'Documents\Codex'=(Measure-LocalFolder $chatRoot)
+  'Desktop logs'=(Measure-LocalFolder $logs)
+  'Local backups'=(Measure-LocalFolder $vault)
+ }
+ return $data
+}
+function Show-Overview($Data){
+ $sum=0L;$max=1L
+ foreach($n in $Data.Values){$sum+=$n;$max=[Math]::Max($max,[long]$n)}
+ $free=try{"$(Format-Size (Get-AvailableBytes $vault)) free on $([IO.Path]::GetPathRoot($vault))"}catch{'Free space unknown'}
+ Show-Line ('  '+('-'*66)) DarkGray
+ Show-Line ('  {0,-35} {1,30}' -f "$(Format-Size $sum) in listed folders",$free) White
+ Show-Line ('  '+('-'*66)) DarkGray
+ foreach($k in ($Data.Keys | Sort-Object {$Data[$_]} -Descending)){
+  $n=[int][Math]::Ceiling(24*$Data[$k]/$max)
+  $bar=('#'*$n)+('.'*(24-$n))
+  $tint=if($k -eq 'Local backups'){'Green'}else{'Cyan'}
+  if($color){$bar=$bar.Replace('#',[char]9608).Replace('.',[char]183)}
+  Show-Line ('  {0,-22}  {1}  {2,14}' -f $k,$bar,(Format-Size $Data[$k])) $tint
+ }
+ Show-Line '  Folder sizes include files that reset keeps.' Gray
+ Show-Line ('  '+('-'*66)) DarkGray
+}
 function Show-Verification {
  $spin=$null
  if(!$Plain -and ![Console]::IsOutputRedirected){
-  [Console]::Write('  | Checking Codex storage...')
+  [Console]::Write('  | Checking storage and compatibility...')
   $stop=[Threading.ManualResetEvent]::new($false)
   $spin=[powershell]::Create()
   $null=$spin.AddScript({
    param($done)
    $i=0
    while(!$done.WaitOne(90)){
-    [Console]::Write([char]13+'  '+'/-\|'[$i%4]+' Checking Codex storage...')
+    [Console]::Write([char]13+'  '+'/-\|'[$i%4]+' Checking storage and compatibility...')
     $i++
    }
   }).AddArgument($stop)
   $job=$spin.BeginInvoke()
  }
  try{
+  if($Mode -eq 'menu'){$overview=Get-Overview}
   $version=try{(Get-AppxPackage OpenAI.Codex -ErrorAction Stop | Select-Object -First 1).Version}catch{$null}
   $problem=$null
   try{$null=Assert-Profile}catch{$problem=$_.Exception.Message}
@@ -409,12 +463,14 @@ function Show-Verification {
    $null=$spin.EndInvoke($job)
    $spin.Dispose()
    $stop.Dispose()
-   [Console]::Write([char]13+(' '*36)+[char]13)
+   [Console]::Write([char]13+(' '*46)+[char]13)
   }
  }
+ if($Mode -eq 'menu'){Show-Overview $overview}
  if($version){Show-Line "  Codex Desktop $version" Cyan}
  if($problem){
-  Show-Line "  Verification failed: $problem" Yellow
+  if($problem -like 'Close Codex*'){Show-Line '  READ ONLY   Codex is running. Dry run is available.' Yellow}
+  else{Show-Line "  Check incomplete / $problem" Yellow}
   if($Mode -eq 'check'){throw $problem}
  }else{Show-Line '  Storage verified. Files will be rechecked before changes.' Green}
 }
@@ -424,14 +480,17 @@ if($Mode -eq 'menu'){
  while($true){
   try{Clear-Host}catch{Write-Host ''}
   if($view -eq 'home'){
-   Show-Line '  CODEX CLEANER   /   Local data' Cyan
-   Show-Line ''
-   Show-Line '  [1] Preview full reset     [2] Restore backup' White
-   Show-Line '  [3] Dry run                [4] More options     [Q] Quit'
-   Show-Line ''
-   Show-Line '  Reset includes previous chat work and outputs in Documents\Codex.' Yellow
-   Show-Line '  Reset removes local chats and sign-in. Cloud data stays intact.'
+   Show-Line '  CODEX CLEANER                                      LOCAL STORAGE' Cyan
    Show-Verification
+   Show-Line ''
+   Show-Line '  [1] Preview full reset      Review files and backup options' White
+   Show-Line '  [2] Restore backup          Verify and recover saved files' White
+   Show-Line '  [3] Dry run                 Simulate reset without changes' Green
+   Show-Line '  [4] More options            Select caches, logs and images' White
+   Show-Line ''
+   Show-Line '  Reset includes chats, sign-in, work and final chat outputs.' Yellow
+   Show-Line '  Backups default to yes. Cloud data stays intact.'
+   Show-Line '  [R] Refresh     [Q] Quit' Cyan
    switch(Read-Host '  Choose'){
     '1' {$view='reset'}
     '2' {$view='restore'}
@@ -489,7 +548,7 @@ if($Mode -eq 'menu'){
   }
  }
 }
-if($Mode -in 'check','scan','panel','dry-run','list','reset'){
+if($Mode -in 'check','reset'){
  Show-Verification
  if($Mode -eq 'check'){return}
 }
@@ -515,7 +574,7 @@ if($Mode -eq 'database'){
  return
 }
 if($Mode -eq 'paths'){
- foreach($p in @($base,$env:CODEX_SQLITE_HOME,(Join-Path $base 'log'),$web,$logs,$env:TEMP,$vault)){
+ foreach($p in @($base,$env:CODEX_SQLITE_HOME,(Join-Path $base 'log'),$web,$logs,$env:TEMP,$chatRoot,$vault)){
   if(!$p){continue}
   $status=if(Test-Physical $p){'found'}else{'missing or linked'}
   Show-Line "  [$status] $p"
@@ -531,7 +590,10 @@ if($Mode -eq 'restore'){
  return
 }
 $reset=$Mode -in 'reset','dry-run'
-if($reset -and $custom){throw 'Reset requires default Codex home, SQLite and log paths.'}
+if($reset -and $custom){
+ if($Mode -eq 'reset'){throw 'Reset requires default Codex home, SQLite and log paths.'}
+ Show-Line '  Partial estimate. Custom Codex storage excluded.' Yellow
+}
 $cut=[datetime]::UtcNow.AddDays(-$Days)
 $usage=[ordered]@{}
 $eligible=@{}
@@ -625,6 +687,9 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($Top -and $key -in 'Local Codex chats','Archived local chats'){$largest.Add($f)}
    if($reset){
     if(Test-Target $f.FullName $true){$plan.Add($f);$totals[$key]+=$n}elseif($Kind -eq 'home' -or $match){$state.Unsafe=$true}
+    if($Interactive -and !$Plain -and $plan.Count%100 -eq 0 -and ![Console]::IsOutputRedirected){
+     [Console]::Write([char]13+"  Scanning local files... $($plan.Count)    ")
+    }
     continue
    }
    if(!$match -or !$selected[$key] -or $f.LastWriteTimeUtc -ge $cut -or $f.CreationTimeUtc -ge $cut){continue}
@@ -641,9 +706,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
 }
 if($reset){
  $Clipboard=$false
+ if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write('  Scanning local files...')}
  Add-Tree $chatRoot 'Chat files' chats
 }
-Add-Tree $base 'Other Codex home' home
+if(!$reset -or !$custom){Add-Tree $base 'Other Codex home' home}
 Add-Tree (Join-Path $env:APPDATA 'Codex\web\Codex') 'Other browser data' web
 Add-Tree (Join-Path $env:LOCALAPPDATA 'Codex\Logs') 'Desktop logs' logs
 if(!$reset){
@@ -651,10 +717,11 @@ Add-Tree (Join-Path $env:USERPROFILE '.cache\codex-runtimes') 'Runtimes'
 Add-Tree (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex') 'Local tools'
 }
 Add-Tree $env:TEMP 'Pasted images' clip
-$open=Test-Open
+$open=if($Mode -eq 'dry-run'){$false}else{Test-Open}
 $sum=0L;$max=1L;$ready=0L
 foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$k]);$ready+=[long]$eligible[$k]}
 if($reset){
+ if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*46)+[char]13)}
  Show-Line '  FULL LOCAL RESET  /  ignores age and category filters' Yellow
  Show-Line '  Removes CLI and desktop chats, archives, databases, auth.json,'
  Show-Line '  browser cache, CLI and desktop logs and Codex clipboard PNGs.'
@@ -667,7 +734,7 @@ if($reset){
  Show-Line "  $($plan.Count) files / $(Format-Size $bytes)" Yellow
  Show-Line '  With a local backup, net space recovered is about 0 B.' Cyan
  Show-Line "  Without backup, up to $(Format-Size $bytes) could be freed."
- if($state.Unsafe){Show-Line '  LOCKED  Unknown files, database sidecars or read errors. Estimate only.' Yellow}
+ if($state.Unsafe){Show-Line '  Estimate only. Some entries could not be verified.' Yellow}
  if($Mode -eq 'dry-run'){
   Show-Line '  DRY RUN / hypothetical only. No backups, writes or deletes.' Yellow
   $i=0

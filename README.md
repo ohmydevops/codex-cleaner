@@ -24,7 +24,7 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 s=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$s"
 ```
 
-Start with **3** for a dry run. **1** previews reset, **2** restores a backup and **4** opens selective cleanup. Local chats, sidebar references and file-based login can be removed. A backup on the same drive uses roughly the space you recover.
+Start with **3** for a dry run, even while Codex is running. It skips unverified custom storage and reports a partial estimate. **1** previews reset, **2** restores a backup and **4** opens selective cleanup. **R** refreshes folder sizes and available space. Local chats, sidebar references and file-based login can be removed. A backup on the same drive uses roughly the space you recover.
 
 The tool checks local storage at startup and again before changes. A version update alone does not block cleanup. If verification fails, the affected operation stops and reports why.
 
