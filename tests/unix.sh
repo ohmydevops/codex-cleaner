@@ -6,7 +6,7 @@ HOME=$(mktemp -d "$PWD/.fixtures/test unix.XXXXXXXX")
 export HOME
 export TMPDIR="$HOME/Temp" CODEX_HOME="$HOME/.codex" XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
 for mock_platform in "$(uname -s)"; do
- if [[ $mock_platform == Linux ]]; then root="$XDG_CONFIG_HOME/Codex"; logs="$XDG_STATE_HOME/codex/logs"; else root="$HOME/Library/Application Support/Codex"; logs="$HOME/Library/Logs/Codex";fi
+ if [[ $mock_platform == Linux ]]; then root="$XDG_CONFIG_HOME/Codex"; logs="$XDG_STATE_HOME/codex/logs"; else root="$HOME/Library/Application Support/Codex"; logs="$HOME/Library/Logs/com.openai.codex";fi
  cache="$root/web/Codex/Default/Code Cache/js"
  mkdir -p "$cache" "$logs" "$TMPDIR" "$CODEX_HOME/sessions" "$CODEX_HOME/worktrees"
  a="$cache/a1b2c3d4a1b2c3d4_0"; b="$logs/codex-desktop-abc.log"
@@ -31,8 +31,23 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" auto --no-web
  [[ -f $web ]]
  [[ ! -e $a && ! -e $b && -f $c && -f $chat && -f $project && -f $fresh ]]
- bash "$script" clean --clipboard <<< DELETE | grep Removed
+ bash "$script" clean --clipboard <<< $'y\nDELETE' | grep Removed
  [[ -f $linked && -f $pair && ! -e $web ]]
  [[ ! -e $c && -f $chat && -f $project && -f $fresh ]]
+ bash "$script" restore <<< $'1\nRESTORE'
+ [[ -f $c && -f $web ]]
+ cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/state_5.sqlite"
+ mkdir -p "$CODEX_HOME/skills/mine" "$HOME/Documents/Codex/my-project"
+ echo saved > "$cfg"; echo saved > "$db"
+ echo keep > "$CODEX_HOME/skills/mine/SKILL.md"
+ echo keep > "$HOME/Documents/Codex/my-project/main.py"
+ sleep 1
+ bash "$script" reset <<< $'y\nRESET'
+ [[ ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
+ [[ $(cat "$cfg") == saved ]]
+ echo newconfig > "$cfg"
+ echo changed > "$db"; echo changed > "$db-wal"
+ bash "$script" restore <<< $'2\nRESTORE'
+ [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && ! -e $db-wal ]]
  echo "PASS: $mock_platform fixtures"
 done

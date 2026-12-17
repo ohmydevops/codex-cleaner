@@ -19,7 +19,11 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:busy){'Codex'}}
-function Read-Host {param($Prompt) $global:answer}
+function Read-Host {param($Prompt)
+ if($Prompt -like '*Back up every*'){return 'y'}
+ if($Prompt -like '*Backup number*'){return '1'}
+ $global:answer
+}
 $global:busy=$true
 if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}
 if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){throw 'Code filter failed'}
@@ -36,4 +40,24 @@ $global:answer='DELETE'
 & $tool clean -Plain -Clipboard | Select-Object -Last 1
 if(!(Test-Path $linked) -or !(Test-Path $pair) -or (Test-Path $web)){throw 'Dependency check failed'}
 if((Test-Path $c) -or !(Test-Path $fresh) -or !(Test-Path $chat) -or !(Test-Path $project)){throw 'selection failed'}
+$global:answer='RESTORE'
+& $tool restore -Plain
+if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
+$cfg="$root\.codex\config.toml"
+$db="$root\.codex\state_5.sqlite"
+$personal="$root\.codex\skills\mine\SKILL.md"
+$other="$root\Documents\Codex\my-project\app.js"
+foreach($p in $cfg,$db,$personal,$other){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
+Start-Sleep -Seconds 1
+$global:answer='RESET'
+& $tool reset -Plain
+if((Test-Path $chat) -or (Test-Path $db) -or !(Test-Path $cfg) -or !(Test-Path $personal) -or !(Test-Path $project) -or !(Test-Path $other)){throw 'Reset bounds failed'}
+if([IO.File]::ReadAllText($cfg) -ne 'saved'){throw 'Config changed in reset'}
+[IO.File]::WriteAllText($cfg,'new config')
+[IO.File]::WriteAllText($db,'new')
+[IO.File]::WriteAllText("$db-wal",'new WAL')
+$global:answer='RESTORE'
+& $tool restore -Plain
+if([IO.File]::ReadAllText($cfg) -ne 'new config'){throw 'Config changed in restore'}
+if([IO.File]::ReadAllText($db) -ne 'saved' -or !(Test-Path $chat) -or (Test-Path "$db-wal")){throw 'Reset restore failed'}
 'PASS'
