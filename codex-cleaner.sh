@@ -67,7 +67,7 @@ if [[ $mode == menu ]]; then
    printf '%s  [3] Dry run                 Simulate reset without changes%s\n' "$g" "$z"
    printf '  [4] More options            Select caches, logs and images\n\n'
    printf '%s  Reset includes chats, sign-in, work and final chat outputs.%s\n' "$y" "$z"
-   printf '  Backups default to yes. Cloud data stays intact.\n  [R] Refresh     [Q] Quit\n  Choose > '
+   printf '  Reset deletes auth.json even with backup enabled.\n  [R] Refresh     [Q] Quit\n  Choose > '
    read -r choice || break
    case $choice in 1) view=reset;;2) view=restore;;3) view=dry-run;;4) view=panel;;q|Q) break;;esac
    continue
@@ -162,6 +162,7 @@ custom_state(){
 allowed(){
  local f=$1 scope=$2 parent rel
  [[ ${f##*/} != config.toml ]] || return 1
+ [[ ${f##*/} != [Aa][Uu][Tt][Hh].[Jj][Ss][Oo][Nn] || $f == "$base/auth.json" ]] || return 1
  [[ $f == /* && $f != *[[:cntrl:]]* && $f != *'/./'* && $f != *'//'* && $f != *'/.git/'* && $f != *'/worktrees/'* ]] || return 1
  physical "$f" || return 1
  parent=${f%/*}
@@ -297,10 +298,12 @@ backup_info(){
  echo '  SHA-256 checks each copy. Use [2] to restore original paths.'
 }
 snapshot(){
+ local paths=("$@")
  local dir i f hash copy details total=0 dest=$HOME
  ((${#paths[@]})) || return 0
  physical "$vault" || die 'Invalid backup path.'
  for f in "${paths[@]}";do
+  [[ $f != "$base/auth.json" ]] || die 'Cannot back up auth.json.'
   details=$(meta "$f") || die 'Cannot determine backup size.'
   ((total+=${details%% *}))
  done
@@ -326,6 +329,7 @@ snapshot(){
  printf '  Verified backup: %s\n' "$dir"
 }
 restore_snapshot(){
+ local sources=() slot=0 src
  local sets=() targets=() checks=() current=() dir f hash i=0 pick stage
  local parent details dev j volumes=() folders=() sizes=() counts=()
  physical "$vault" && [[ -d $vault && -O $vault ]] || die 'No backup directory.'
@@ -343,14 +347,17 @@ restore_snapshot(){
   read -r reset
   [[ $reset == 0 || $reset == 1 ]] || die 'Invalid backup.'
   while IFS=$'\t' read -r hash f; do
-   allowed "$f" "$reset" && [[ $hash =~ ^[0-9a-f]{64}$ && -f $dir/$i.bin ]] && physical "$dir/$i.bin" && [[ $(digest "$dir/$i.bin") == "$hash" ]] || die "Invalid path or damaged backup: $f"
+   src="$dir/$slot.bin"; ((slot++))
+   if [[ ${f##*/} == [Aa][Uu][Tt][Hh].[Jj][Ss][Oo][Nn] ]];then echo '  Skipping auth.json in older backup.';continue;fi
+   allowed "$f" "$reset" && [[ $hash =~ ^[0-9a-f]{64}$ && -f $src ]] && physical "$src" && [[ $(digest "$src") == "$hash" ]] || die "Invalid path or damaged backup: $f"
+   sources[i]=$src
    parent=${f%/*}
    while [[ -n $parent && ! -d $parent ]];do parent=${parent%/*};done
    [[ -n $parent ]] && details=$(meta "$parent") || die 'Cannot locate target volume.'
    read -r _ _ _ dev _ <<< "$details"
    for ((j=0;j<${#volumes[@]};j++));do [[ ${volumes[j]} == "$dev" ]] && break;done
    volumes[j]=$dev;folders[j]=$parent
-   details=$(meta "$dir/$i.bin") || die 'Cannot measure restore files.'
+   details=$(meta "$src") || die 'Cannot measure restore files.'
    ((sizes[j]+=${details%% *},counts[j]++))
    if [[ -e $f ]]; then
     [[ -f $f && -O $f ]] || die "Unsafe destination: $f"
@@ -360,7 +367,7 @@ restore_snapshot(){
    targets+=("$f");checks+=("$hash");((i++))
   done
  } < "$dir/manifest"
- ((i)) || die 'Empty backup.'
+ ((i)) || { echo '  No files to restore.';exit 0; }
  verify_storage "$reset" "$dir"
  printf '  Verified %s files / %q\n' "$i" "$dir"
  printf '  Restore %s files. %s current files will be replaced.\n' "$i" "${#paths[@]}"
@@ -388,7 +395,7 @@ restore_snapshot(){
  fi
  [[ $answer == RESTORE ]] || exit 0
  verify_storage "$reset" "$dir"
- ((backup)) && snapshot
+ ((backup)) && snapshot "${paths[@]}"
  for ((j=0;j<${#volumes[@]};j++));do
   check_space "${folders[j]}" "${sizes[j]}" "${counts[j]}"
  done
@@ -399,7 +406,7 @@ restore_snapshot(){
   f=${targets[i]}
   allowed "$f" "$reset" && mkdir -p "${f%/*}" || die 'Unsafe destination.'
   stage=$(mktemp "${f%/*}/.codex-restore.XXXXXXXX") || die 'Could not stage restore.'
-  cp -p "$dir/$i.bin" "$stage" && [[ $(digest "$stage") == "${checks[i]}" ]] || die "Staging failed: $f"
+  cp -p "${sources[i]}" "$stage" && [[ $(digest "$stage") == "${checks[i]}" ]] || die "Staging failed: $f"
   allowed "$f" "$reset" || die 'Destination changed.'
   if [[ -n ${current[i]} ]];then
    [[ -f $f && $(digest "$f") == "${current[i]}" ]] && mv -f "$stage" "$f" || die "Changed destination: $f"
@@ -449,10 +456,11 @@ if ((reset)); then
   skip_home=1; echo '  Partial estimate. Custom Codex storage excluded.'
  fi
  if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
- printf '%s  FULL LOCAL RESET | all ages, including CLI and desktop data\n%s' "$y" "$z"
- printf '  Removes CLI and desktop chats, archives, databases, auth.json,\n  browser cache, CLI and desktop logs and Codex clipboard PNGs.\n'
- echo '  Always keeps config.toml.'
- printf '  WARNING: Includes previous chat work and FINAL outputs under Documents/Codex.\n  Keeps Git projects, worktrees, skills and plugins.\n'
+ printf '%s  FULL LOCAL RESET   /   %s%s\n' "$a" "$mode" "$z"
+ echo '  ------------------------------------------------------------------'
+ [[ $mode == dry-run ]] && echo '  SIMULATION    No changes or backups.'
+ printf '\n%s  FILES SELECTED   /   ALL AGES%s\n' "$a" "$z"
+ printf '    Chats, archives, databases, browser cache, logs and pasted images\n'
  reset_file(){
   local path=$1 details bytes mt ino dev uid links ct
   [[ -f $path && ! -L $path && -O $path ]] || return
@@ -467,7 +475,6 @@ if ((reset)); then
   ((count++)); ((eligible+=bytes))
   if [[ -t 1 && $plain == 0 ]] && ((count%100==0));then printf '\r  Scanning local files... %s' "$count";fi
  }
- for root in "$base" "$web" "$logs" "$tmp" "$chats";do printf '  %q\n' "$root";done
  if ((!skip_home));then
   for p in "$base"/* "$base"/.codex-global-state* "$base/log/codex-tui.log"; do reset_file "$p"; done
  else groups=();fi
@@ -487,8 +494,16 @@ if ((reset)); then
   fi
  done
  [[ -t 1 && $plain == 0 ]] && printf '\r                                        \r'
- printf '  %s files / %s\n' "$count" "$(size "$eligible")"
- echo '  With a local backup, net space recovered is about 0 B.'
+ printf '    %s files / %s\n' "$count" "$(size "$eligible")"
+ printf '\n%s  ESTIMATED SPACE FREED%s\n' "$a" "$z"
+ printf '    %-40s %18s\n' 'With backup on this drive' 'About 0 B' 'Without backup' "Up to $(size "$eligible")"
+ printf '\n%s  BEFORE YOU RESET%s\n' "$y" "$z"
+ echo '    Includes work and final outputs from past Documents/Codex chats.'
+ printf '%s    Reset deletes auth.json WITHOUT backup. You may need to sign in.%s\n' "$y" "$z"
+ printf '\n%s  KEPT ON DISK%s\n' "$g" "$z"
+ echo '    Other project folders, Git repos, worktrees and config.toml'
+ echo '    Skills, plugins, generated_images and installed tools'
+ echo '  ------------------------------------------------------------------'
  if [[ $mode == dry-run ]]; then
   for ((i=0;i<count;i++)); do printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"; done
   echo '  Simulation complete. Actual change 0 B. No backup created.'
@@ -679,20 +694,26 @@ fi
 fi
 running && die 'Close Codex first.'
 if [[ $mode == clean || $mode == reset ]]; then
- backup_info
- printf '  Back up every file before removal? [Y/n] (N skips backup and its space check, Q cancels) > '
- read -r answer || exit 0
+ backup_paths=()
+ for f in "${paths[@]}";do [[ $f == "$base/auth.json" ]] || backup_paths+=("$f");done
+ answer=n
+ if ((${#backup_paths[@]}));then
+  backup_info
+  printf '  Back up %s eligible files? [Y/n] (N skips backup, Q cancels) > ' "${#backup_paths[@]}"
+  read -r answer || exit 0
+ fi
  case $answer in
-  Y|y|yes|YES|'') backup=1; action='Back up and remove';;
+  Y|y|yes|YES|'') backup=1; action="Back up ${#backup_paths[@]} and remove";;
   n|N|no|NO) backup=0; action='Permanently remove without backup';echo '  No backup. This removal cannot be undone.';;
   *) echo '  Cancelled.'; exit 0;;
  esac
  word=DELETE; ((reset)) && word=RESET
+ ((count>${#backup_paths[@]})) && echo '  WARNING   auth.json will be deleted without backup.'
  printf '  %s %s files? Type %s > ' "$action" "$count" "$word"
  read -r answer
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
  verify_storage "$reset"
- if ((backup));then snapshot;fi
+ if ((backup));then snapshot "${backup_paths[@]}";fi
 fi
 verify_storage "$reset"
 running && die 'Close Codex first.'

@@ -22,7 +22,7 @@ function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'U
 function Get-AppxPackage {param($Name,$ErrorAction) $global:packageChecked=$true}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
- if($Prompt -like '*Back up every*'){return $global:backupChoice}
+ if($Prompt -match 'Back up .*\[Y/n\]'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
  if($Prompt -like '*destination paths*'){return 'V'}
  $global:answer
@@ -86,6 +86,8 @@ $preview=& $tool restore -Plain 6>&1 | Out-String
 if($preview -notmatch '\[Create\]'){throw 'Restore path preview missing'}
 if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
 $cfg="$root\.codex\config.toml"
+$auth="$root\.codex\auth.json"
+[IO.File]::WriteAllText($auth,'test-login')
 $db="$root\.codex\state_5.sqlite"
 $personal="$root\.codex\skills\mine\SKILL.md"
 $work="$root\Documents\Codex\2025-08-14\new-chat\work\images\a.png"
@@ -96,14 +98,32 @@ foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\f
 Start-Sleep -Seconds 1
 $global:answer='RESET'
 & $tool reset -Plain
+if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
+$set=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
+$manifest=Join-Path $set.FullName 'manifest.json'
+if([IO.File]::ReadAllText($manifest).Contains('auth.json')){throw 'Login path in backup'}
+foreach($copy in (Get-ChildItem $set.FullName -Filter '*.bin')){
+ if([IO.File]::ReadAllText($copy.FullName) -eq 'test-login'){throw 'Login contents in backup'}
+}
 if((Test-Path $work) -or (Test-Path $output) -or !(Test-Path "$repo\file")){throw 'Wrong chat cleanup scope'}
 if((Test-Path $chat) -or (Test-Path $db) -or !(Test-Path $cfg) -or !(Test-Path $personal) -or !(Test-Path $project) -or !(Test-Path $other)){throw 'Reset bounds failed'}
 if([IO.File]::ReadAllText($cfg) -ne 'saved'){throw 'Config changed in reset'}
 [IO.File]::WriteAllText($cfg,'new config')
 [IO.File]::WriteAllText($db,'new')
+# Emulate a previous release with a login record before the other files.
+$legacy=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest))
+$legacy.Files=@([pscustomobject]@{Path=$auth;Hash='omitted'})+@($legacy.Files)
+for($index=$legacy.Files.Count-1;$index -gt 0;$index--){
+ [IO.File]::Move((Join-Path $set.FullName "$($index-1).bin"),(Join-Path $set.FullName "$index.bin"))
+}
+[IO.File]::WriteAllText($manifest,(ConvertTo-Json -InputObject $legacy -Depth 5))
+$digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($manifest)))
+[IO.File]::WriteAllText((Join-Path $set.FullName 'manifest.sha256'),$digest)
+[IO.File]::WriteAllText($auth,'new-login')
 
 $global:answer='RESTORE'
 & $tool restore -Plain
+if([IO.File]::ReadAllText($auth) -ne 'new-login'){throw 'Restore replaced the login file'}
 if(!(Test-Path $work) -or !(Test-Path $output)){throw 'Missing restored chat files'}
 if([IO.File]::ReadAllText($cfg) -ne 'new config'){throw 'Config changed in restore'}
 if([IO.File]::ReadAllText($db) -ne 'saved' -or !(Test-Path $chat) -or (Test-Path "$db-wal")){throw 'Reset restore failed'}
@@ -120,5 +140,6 @@ $before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count
 $global:backupChoice='N'
 $global:answer='RESET'
 if(!(& $mockTool reset -Plain | Select-String 'cannot undo')){throw 'Missing no-backup warning'}
+if(Test-Path -LiteralPath $auth){throw 'No-backup reset kept the login file'}
 if($global:queries -or (Test-Path $chat) -or !(Test-Path $project) -or @(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count -ne $before){throw 'No-backup reset failed'}
 'PASS'

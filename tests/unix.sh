@@ -47,7 +47,9 @@ for mock_platform in "$(uname -s)"; do
  [[ ! -e $c && -f $chat && -f $project && -f $fresh ]]
  bash "$script" restore <<< $'1\nRESTORE'
  [[ -f $c && -f $web ]]
- cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/auth.json"
+ cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/history.jsonl"
+ auth="$CODEX_HOME/auth.json"
+ echo test-login > "$auth"
  old="$HOME/Documents/Codex/2026-01-02/new-chat"
  mkdir -p "$old/work/repo/.git" "$old/outputs"
  echo output > "$old/outputs/final.pdf"
@@ -59,14 +61,19 @@ for mock_platform in "$(uname -s)"; do
  echo keep > "$HOME/Documents/Codex/my-project/main.py"
  sleep 1
  bash "$script" reset <<< $'y\nRESET'
+ [[ ! -e $auth ]]
+ if grep -Fq 'auth.json' "$HOME"/.codex-cleaner-backups/*/manifest || grep -Fq 'test-login' "$HOME"/.codex-cleaner-backups/*/*.bin;then exit 15;fi
  [[ ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
  [[ $(cat "$cfg") == saved ]]
  echo newconfig > "$cfg"
  [[ ! -e $old/work/a && ! -e $old/outputs/final.pdf && -e $old/work/repo/app.js ]]
  echo changed > "$db"
+ echo new-login > "$auth"
  bash "$script" restore <<< $'2\nN\nV\nRESTORE' | grep -F '[Replace]'
+ [[ $(cat "$auth") == new-login ]]
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
  bash "$script" reset <<< $'N\nRESET'
+ [[ ! -e $auth ]]
  [[ ! -e $old/work/a && -e $old/work/repo/app.js ]]
  echo "PASS: $mock_platform fixtures"
 done

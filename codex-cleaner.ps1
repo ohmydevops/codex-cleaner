@@ -79,15 +79,20 @@ function Test-ChatFile([string]$Path){
  return $true
 }
 $groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','memories')
-function Test-Target([string]$Path,[bool]$Full){
+function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
  if([IO.Path]::GetFileName($Path) -eq 'config.toml'){return $false}
+ if([IO.Path]::GetFileName($Path) -eq 'auth.json' -and $Path -ne "$base\auth.json"){return $false}
  if(![IO.Path]::IsPathRooted($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path -or $Path.Substring(2).Contains(':') -or $Path -match '\\(\.git|worktrees|archived_worktrees)(\\|$)'){return $false}
- $dir=[IO.Path]::GetDirectoryName($Path)
+ # Only the read-only planning pass shares parent checks between siblings.
+ # Backup, removal and restore always walk the live path again.
+ $parent=$dir=[IO.Path]::GetDirectoryName($Path)
  while($dir -and $dir -ne $env:USERPROFILE){
+  if($null -ne $ScanDirs -and $ScanDirs.ContainsKey($dir)){break}
   if([IO.Directory]::Exists($dir) -and (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -or [IO.Directory]::Exists($dir+'\.git') -or [IO.File]::Exists($dir+'\.git') -or ([IO.File]::Exists($dir+'\HEAD') -and [IO.Directory]::Exists($dir+'\objects') -and [IO.Directory]::Exists($dir+'\refs')))){return $false}
   $dir=[IO.Path]::GetDirectoryName($dir)
  }
- if($Full -and (Test-ChatFile $Path)){return $true}
+ if($null -ne $ScanDirs){$ScanDirs[$parent]=$true}
+ if($Full -and $Path.StartsWith($chatRoot+'\',[StringComparison]::OrdinalIgnoreCase)){return Test-ChatFile $Path}
  if($Path.StartsWith($web+'\',[StringComparison]::OrdinalIgnoreCase)){
   return $Path.Substring($web.Length+1) -match '^(Default\\(Partitions\\[a-z0-9%._-]+\\)?)?(Cache\\Cache_Data|Code Cache\\(js|wasm))\\[a-f0-9]{16}_[01]$'
  }
@@ -248,6 +253,8 @@ try{
 }
 function Show-Step($Label,$Index,$Total,$Path){
  if($Interactive -and ![Console]::IsOutputRedirected){
+  if($Index -gt 1 -and $Index -lt $Total -and $progressTimer.ElapsedMilliseconds -lt 80){return}
+  $progressTimer.Restart()
   $width=[Math]::Max(20,[Math]::Min(88,[Console]::WindowWidth-2))
   $line="  $Label  $Index/$Total  $([IO.Path]::GetFileName($Path))"
   Write-Host ("`r"+$line.PadRight($width).Substring(0,$width)) -NoNewline -ForegroundColor Cyan
@@ -280,9 +287,12 @@ function Assert-Space([long]$Bytes,[long]$Count,[string]$Purpose,[string]$Locati
  if($free -lt $required){throw "Insufficient space. Need $(Format-Size ($required-$free)) more. Nothing removed."}
 }
 function Show-BackupInfo {
- Write-Host "  Backup folder / $vault"
- Write-Host '  Uncompressed, unencrypted copies. Keep this folder private.'
- Write-Host '  SHA-256 checks each copy. Use [2] to restore original paths.'
+ Write-Host ''
+ Write-Host '  BACKUP   /   Optional'
+ Write-Host "    Folder     $vault"
+ Write-Host '    Privacy    Unencrypted copies. Keep the folder private.'
+ Write-Host '    Restore    Choose [2] to verify and restore files.'
+ Write-Host ''
 }
 function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=0){
  if(!$Items.Count){return}
@@ -298,7 +308,7 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  Write-Host "  Copying and verifying $($Items.Count) files in $dest"
  foreach($f in $Items){
   $p=$f.FullName
-  if(!(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
+  if([IO.Path]::GetFileName($p) -eq 'auth.json' -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
   $out=Join-Path $dest ("$($records.Count).bin")
   [IO.File]::Copy($p,$out,$false)
   $digest=Get-Digest $out
@@ -334,13 +344,16 @@ function Restore-Snapshot {
  if($m.Reset -and $custom){throw 'Custom storage paths detected. Restore manually.'}
  $prior=New-Object 'System.Collections.Generic.List[object]'
  $known=@{}
+ $sources=@{}
  $restoreBytes=0L
  $otherDrives=@{}
  $i=0
  foreach($file in $m.Files){
   $p=$file.Path
   $src=Join-Path $dir "$i.bin";$i++
+  if([IO.Path]::GetFileName($p) -eq 'auth.json'){Write-Host '  Skipping auth.json in older backup.';continue}
   if(!(Test-Target $p $m.Reset) -or $known.ContainsKey($p) -or !(Test-Physical $src) -or (Get-Digest $src) -ne $file.Hash){throw "Invalid path or damaged backup: $p"}
+  $sources[$p]=$src
   $known[$p]=$false
   $drive=[IO.Path]::GetPathRoot($p)
   $length=([IO.FileInfo]::new($src)).Length
@@ -356,6 +369,9 @@ function Restore-Snapshot {
    $prior.Add([IO.FileInfo]::new($p))
   }
  }
+ $files=@($m.Files | Where-Object {$sources.ContainsKey($_.Path)})
+ $i=$files.Count
+ if(!$i){Write-Host '  No files to restore.';return}
  $null=Assert-Profile $dir restore $m.Reset
  Write-Host "  Verified $i files / $dir"
  Write-Host "  Restore to original paths. $($prior.Count) current files will be replaced."
@@ -370,7 +386,7 @@ function Restore-Snapshot {
  }
  $confirm=Read-Host '  Type RESTORE to continue or V to view destination paths'
  if($confirm -eq 'v'){
-  foreach($file in $m.Files){
+  foreach($file in $files){
    $label=if($known[$file.Path]){'Replace'}else{'Create'}
    Write-Host "  [$label] $($file.Path)"
   }
@@ -383,17 +399,17 @@ function Restore-Snapshot {
  if($savePrior){Save-Snapshot $prior $m.Reset $restoreBytes $i}
  elseif($restoreBytes){Assert-Space $restoreBytes $i 'Restore working space'}
  $null=Assert-Profile $dir restore $m.Reset
- for($j=0;$j -lt $m.Files.Count;$j++){if((Get-Digest (Join-Path $dir "$j.bin")) -ne $m.Files[$j].Hash){throw "Backup changed."}}
+ foreach($file in $files){if((Get-Digest $sources[$file.Path]) -ne $file.Hash){throw "Backup changed."}}
  if(Test-Open){throw 'Close Codex first.'}
 
  $i=0
- foreach($file in $m.Files){
+ foreach($file in $files){
   $p=$file.Path
   $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p))
   if(!(Test-Target $p $m.Reset)){throw "Destination changed: $p"}
   $stage=Join-Path ([IO.Path]::GetDirectoryName($p)) ([IO.Path]::GetRandomFileName())
   try{
-   [IO.File]::Copy((Join-Path $dir "$i.bin"),$stage,$false)
+   [IO.File]::Copy($sources[$p],$stage,$false)
    if((Get-Digest $stage) -ne $file.Hash){throw "Invalid staged copy: $p"}
    if($known[$p]){
     if(!(Test-Physical $p) -or (Get-Digest $p) -ne $known[$p]){throw "Destination changed: $p"}
@@ -402,7 +418,7 @@ function Restore-Snapshot {
   }finally{if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
   if((Get-Digest $p) -ne $file.Hash){throw "Restore incomplete: $p"}
   $i++
-  Show-Step Restored $i $m.Files.Count $p
+  Show-Step Restored $i $files.Count $p
  }
  Write-Host "  Restored and verified $i files."
 }
@@ -446,7 +462,7 @@ function Show-Overview($Data){
   $n=[int][Math]::Ceiling(24*$Data[$k]/$max)
   $bar=('#'*$n)+('.'*(24-$n))
   $tint=if($k -eq 'Local backups'){'Green'}else{'Cyan'}
-  if($color){$bar=$bar.Replace('#',[char]9608).Replace('.',[char]183)}
+  if($color){$bar=$bar.Replace('#',[char]9642).Replace('.',[char]183)}
   Show-Line ('  {0,-22}  {1}  {2,14}' -f $k,$bar,(Format-Size $Data[$k])) $tint
  }
  Show-Line '  Folder sizes include files that reset keeps.' Gray
@@ -454,6 +470,7 @@ function Show-Overview($Data){
 }
 function Show-Verification {
  $spin=$null
+ $started=[Diagnostics.Stopwatch]::StartNew()
  if(!$Plain -and ![Console]::IsOutputRedirected){
   [Console]::Write('  | Checking storage and compatibility...')
   $stop=[Threading.ManualResetEvent]::new($false)
@@ -475,6 +492,7 @@ function Show-Verification {
   try{$null=Assert-Profile}catch{$problem=$_.Exception.Message}
  }finally{
   if($spin){
+   if($firstScreen){Start-Sleep -Milliseconds ([Math]::Max(0L,750L-$started.ElapsedMilliseconds))}
    $null=$stop.Set()
    $null=$spin.EndInvoke($job)
    $spin.Dispose()
@@ -490,22 +508,52 @@ function Show-Verification {
   if($Mode -eq 'check'){throw $problem}
  }else{Show-Line '  Storage verified. Files will be rechecked before changes.' Green}
 }
+function Suspend-QuickEdit {
+ # Legacy console selection can suspend all output until Esc or Enter.
+ if($Host.Name -ne 'ConsoleHost' -or $env:WT_SESSION){return}
+ try{
+  if(!('CodexCleaner.ConsoleMode' -as [type])){
+   Add-Type -Namespace CodexCleaner -Name ConsoleMode -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern System.IntPtr GetStdHandle(int id);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool GetConsoleMode(System.IntPtr h, out int mode);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool SetConsoleMode(System.IntPtr h, int mode);
+'@
+  }
+  $handle=[CodexCleaner.ConsoleMode]::GetStdHandle(-10)
+  $flags=0
+  if([CodexCleaner.ConsoleMode]::GetConsoleMode($handle,[ref]$flags) -and ($flags -band 0x40)){
+   if([CodexCleaner.ConsoleMode]::SetConsoleMode($handle,(($flags -bor 0x80) -band (-bnot 0x40)))){
+    return @{Handle=$handle;Flags=$flags}
+   }
+  }
+ }catch{} # Some hosts have no Win32 console.
+}
+$progressTimer=[Diagnostics.Stopwatch]::StartNew()
 if($Mode -eq 'menu'){
  $entry=$MyInvocation.MyCommand.ScriptBlock
  $view='home'
+ $firstScreen=$true
+ $consoleState=$null
+ try{
  while($true){
   try{Clear-Host}catch{Write-Host ''}
   if($view -eq 'home'){
    Show-Line '  CODEX CLEANER                                      LOCAL STORAGE' Cyan
+   if($firstScreen){$consoleState=Suspend-QuickEdit}
    Show-Verification
+   $firstScreen=$false
    Show-Line ''
    Show-Line '  [1] Preview full reset      Review files and backup options' White
    Show-Line '  [2] Restore backup          Verify and recover saved files' White
    Show-Line '  [3] Dry run                 Simulate reset without changes' Green
    Show-Line '  [4] More options            Select caches, logs and images' White
    Show-Line ''
-   Show-Line '  Reset includes chats, sign-in, work and final chat outputs.' Yellow
-   Show-Line '  Backups default to yes. Cloud data stays intact.'
+   Show-Line '  RESET    Includes local chats, work and final chat outputs.' Yellow
+   Show-Line '  SIGN-IN  Reset deletes auth.json even with backup enabled.' Yellow
+   Show-Line ''
    Show-Line '  [R] Refresh     [Q] Quit' Cyan
    switch(Read-Host '  Choose'){
     '1' {$view='reset'}
@@ -563,10 +611,13 @@ if($Mode -eq 'menu'){
    }
   }
  }
+ }finally{
+  if($consoleState){$null=[CodexCleaner.ConsoleMode]::SetConsoleMode($consoleState.Handle,$consoleState.Flags)}
+ }
 }
-if($Mode -in 'check','reset'){
+if($Mode -eq 'check'){
  Show-Verification
- if($Mode -eq 'check'){return}
+ return
 }
 if($Mode -eq 'database'){
  $report=Assert-Profile '-' verify
@@ -650,6 +701,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
  $critical=$Kind -in 'logs','web','chats' -or ($reset -and $Kind -eq 'home')
  if(!(Test-Physical $Root)){if($critical){$state.Unsafe=$true};$state.Skipped++;return}
  $rootPath=[IO.Path]::GetFullPath($Root).TrimEnd('\')
+ $scanDirs=@{}
  $todo=New-Object 'System.Collections.Generic.Stack[string]'
  $todo.Push($rootPath)
  while($todo.Count){
@@ -695,7 +747,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
     'web' {$sub -match '^(Default\\(Partitions\\[a-z0-9%._-]+\\)?)?(Cache\\Cache_Data|Code Cache\\(js|wasm))\\[a-f0-9]{16}_[01]$'}
     default {$false}
    }
-   if($Kind -eq 'clip' -and !$match){continue}
+   if(!$match -and ($Kind -eq 'clip' -or ($reset -and $Kind -in 'web','logs'))){continue}
    if($match -and $Kind -eq 'web'){
     $key=if($sub -match 'Code Cache\\'){'Code cache'}else{'Browser cache'}
    }
@@ -703,9 +755,14 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    $usage[$key]+=$n
    if($Top -and $key -in 'Local Codex chats','Archived local chats'){$largest.Add($f)}
    if($reset){
-    if(Test-Target $f.FullName $true){$plan.Add($f);$totals[$key]+=$n}elseif($Kind -eq 'home' -or $match){$state.Unsafe=$true}
-    if($Interactive -and !$Plain -and $plan.Count%100 -eq 0 -and ![Console]::IsOutputRedirected){
-     [Console]::Write([char]13+"  Scanning local files... $($plan.Count)    ")
+    if(Test-Target $f.FullName $true $scanDirs){$plan.Add($f);$totals[$key]+=$n}
+    elseif($Kind -eq 'home' -or $match){
+     $state.Unsafe=$true
+     if($f.Name -match '\.(sqlite|db)-(wal|shm|journal)$'){$state.Sidecars=$true}
+    }
+    if($Interactive -and !$Plain -and $progressTimer.ElapsedMilliseconds -ge 80 -and ![Console]::IsOutputRedirected){
+     [Console]::Write([char]13+"  Scanning local files... $($plan.Count)  /  $key".PadRight(68))
+     $progressTimer.Restart()
     }
     continue
    }
@@ -738,27 +795,50 @@ $open=if($Mode -eq 'dry-run'){$false}else{Test-Open}
 $sum=0L;$max=1L;$ready=0L
 foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$k]);$ready+=[long]$eligible[$k]}
 if($reset){
- if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*46)+[char]13)}
- Show-Line '  FULL LOCAL RESET  /  ignores age and category filters' Yellow
- Show-Line '  Removes CLI and desktop chats, archives, databases, auth.json,'
- Show-Line '  browser cache, CLI and desktop logs and Codex clipboard PNGs.'
- Show-Line '  Clears sidebar references, local app state and dictation history.' Cyan
- Show-Line '  WARNING: Includes previous chat work and FINAL outputs under Documents\Codex.' Yellow
- Show-Line '  Keeps Git projects, worktrees, skills, plugins, Codex generated images,'
- Show-Line '  config.toml and installed tools. No cloud requests.'
- foreach($k in ($totals.Keys | Sort-Object)){Show-Line ('  {0,-26} {1,12}' -f $k,(Format-Size $totals[$k]))}
- $bytes=0L;foreach($f in $plan){$bytes+=$f.Length}
- Show-Line "  $($plan.Count) files / $(Format-Size $bytes)" Yellow
- Show-Line '  With a local backup, net space recovered is about 0 B.' Cyan
- Show-Line "  Without backup, up to $(Format-Size $bytes) could be freed."
- if($state.Unsafe){Show-Line '  Estimate only. Some entries could not be verified.' Yellow}
- if($Mode -eq 'dry-run'){
-  Show-Line '  DRY RUN / hypothetical only. No backups, writes or deletes.' Yellow
+ if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
+ $dry=$Mode -eq 'dry-run'
+ $tag=if($dry){'DRY RUN'}else{'PREVIEW'}
+ $rule='  '+('-'*66)
+ $bytes=0L;$hasAuth=$false
+ foreach($f in $plan){$bytes+=$f.Length;if($f.Name -eq 'auth.json'){$hasAuth=$true}}
+ Show-Line ('  {0,-38}{1,28}' -f "FULL LOCAL RESET   /   $tag","$($plan.Count) files   $(Format-Size $bytes)") White
+ Show-Line $rule DarkGray
+ if($dry){Show-Line '  SIMULATION    No files will be changed. No backup will be made.' Green}
+ elseif($open){Show-Line '  READ ONLY     Close Codex and its CLI to run a reset.' Yellow}
+ else{Show-Line '  PREVIEW       Nothing changes until you confirm with RESET.' Cyan}
+ Show-Line '  Age and category filters do not apply.'
+ Show-Line ''
+ Show-Line ('  {0,-25}{1,-17}{2,24}' -f 'FILES SELECTED','RELATIVE SIZE','SIZE') Cyan
+ $maxSize=[long]1
+ foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
+ foreach($k in ($totals.Keys | Sort-Object {$totals[$_]} -Descending)){
+  $n=[int][math]::Ceiling(16*$totals[$k]/$maxSize)
+  $bar=('#'*$n)+('.'*(16-$n))
+  Show-Line ('  {0,-23}  {1}  {2,23}' -f $k,$bar,(Format-Size $totals[$k])) White
+ }
+ Show-Line $rule DarkGray
+ Show-Line '  ESTIMATED SPACE FREED' Cyan
+ Show-Line ('    {0,-44}{1,20}' -f 'With backup on this drive','About 0 B')
+ Show-Line ('    {0,-44}{1,20}' -f 'Without backup',"Up to $(Format-Size $bytes)")
+ Show-Line ''
+ Show-Line '  BEFORE YOU RESET' Yellow
+ Show-Line '    Local chats and sidebar links are removed. Cloud data stays.'
+ Show-Line '    Includes work and final outputs from past Documents\Codex chats.'
+ if($hasAuth){Show-Line '    auth.json is deleted WITHOUT backup. Sign in again if needed.' Yellow}
+ Show-Line ''
+ Show-Line '  KEPT ON DISK' Green
+ Show-Line '    Other project folders, Git repos, worktrees and config.toml'
+ Show-Line '    Skills, plugins, generated_images and installed tools'
+ Show-Line $rule DarkGray
+ if($state.Sidecars){Show-Line '  SQLite files are in use. Close Codex and retry before resetting.' Yellow}
+ elseif($state.Unsafe -and !$open){Show-Line '  Incomplete scan. Unverified entries block a real reset.' Yellow}
+ if($dry){
   $i=0
   foreach($f in $plan){$i++;Show-Step 'Would remove' $i $plan.Count $f.FullName}
   Show-Line "  Simulation complete. $i files / $(Format-Size $bytes). Actual change 0 B." Cyan
   return
  }
+ if($open -and $Interactive){return}
  if(!$plan.Count){return}
  if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 }else{
@@ -837,20 +917,25 @@ if($open){throw 'Close Codex first. No files removed.'}
 Assert-Plan
 $null=Assert-Profile '-' verify
 if($Mode -in 'clean','reset'){
- Show-BackupInfo
- $answer=Read-Host '  Back up every file before removal? [Y/n] (N skips backup and its space check, Q cancels)'
- if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
- $backup=$answer -notin 'n','no'
+ $backupItems=@($plan | Where-Object {$_.Name -ne 'auth.json'})
+ $backup=$false
+ if($backupItems.Count){
+  Show-BackupInfo
+  $answer=Read-Host "  Back up $($backupItems.Count) eligible files? [Y/n] (N skips backup and its space check, Q cancels)"
+  if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
+  $backup=$answer -notin 'n','no'
+ }
  if(!$backup){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
  if(!$reset -and $backup){Show-Line '  A same-drive backup uses roughly the space you recover.' Yellow}
  $word=if($reset){'RESET'}else{'DELETE'}
- $action=if($backup){'Back up and remove'}else{'Permanently remove without backup'}
+ $action=if($backup){"Back up $($backupItems.Count) and remove"}else{'Permanently remove without backup'}
+ if($reset -and $hasAuth){Show-Line '  WARNING   auth.json will be deleted without backup.' Yellow}
  if((Read-Host "  $action $($plan.Count) files? Type $word") -cne $word){Show-Line '  Cancelled.';return}
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
  $null=Assert-Profile
  if($backup){
-  Save-Snapshot $plan $reset
+  Save-Snapshot $backupItems $reset
   $null=Assert-Profile $script:lastBackup verify
   Assert-Plan
  }
