@@ -279,6 +279,11 @@ function Assert-Space([long]$Bytes,[long]$Count,[string]$Purpose,[string]$Locati
  Write-Host "  $Purpose / $(Format-Size $required) required with reserve / $(Format-Size $free) available"
  if($free -lt $required){throw "Insufficient space. Need $(Format-Size ($required-$free)) more. Nothing removed."}
 }
+function Show-BackupInfo {
+ Write-Host "  Backup folder / $vault"
+ Write-Host '  Uncompressed, unencrypted copies. Keep this folder private.'
+ Write-Host '  SHA-256 checks each copy. Use [2] to restore original paths.'
+}
 function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=0){
  if(!$Items.Count){return}
  $total=$ExtraBytes
@@ -352,15 +357,26 @@ function Restore-Snapshot {
   }
  }
  $null=Assert-Profile $dir restore $m.Reset
- Write-Host "  Restore $i files to their original locations. $($prior.Count) current files will be replaced."
+ Write-Host "  Verified $i files / $dir"
+ Write-Host "  Restore to original paths. $($prior.Count) current files will be replaced."
+ Write-Host '  Other files stay in place. If interrupted, restore can be partial.'
  $savePrior=$false
  if($prior.Count){
+  Show-BackupInfo
   $answer=Read-Host '  Back up every file being replaced? [Y/n] (N skips backup, Q cancels)'
   if($answer -notin '','y','yes','n','no'){return}
   $savePrior=$answer -notin 'n','no'
   if(!$savePrior){Write-Host '  No backup. Replaced files cannot be recovered by this tool.'}
  }
- if((Read-Host '  Type RESTORE to continue') -cne 'RESTORE'){return}
+ $confirm=Read-Host '  Type RESTORE to continue or V to view destination paths'
+ if($confirm -eq 'v'){
+  foreach($file in $m.Files){
+   $label=if($known[$file.Path]){'Replace'}else{'Create'}
+   Write-Host "  [$label] $($file.Path)"
+  }
+  $confirm=Read-Host '  Type RESTORE to continue'
+ }
+ if($confirm -cne 'RESTORE'){return}
  if(Test-Open){throw 'Close Codex first.'}
  $null=Assert-Profile $dir restore $m.Reset
  foreach($drive in $otherDrives.Keys){Assert-Space $otherDrives[$drive].Bytes $otherDrives[$drive].Count "Restore on $drive" $drive}
@@ -559,6 +575,7 @@ if($Mode -eq 'database'){
  if(!$report.old -and !$report.free){return}
  $file=Get-Item -LiteralPath (Join-Path $base 'logs_2.sqlite')
  Show-Line '  The backup may use more space than compaction frees.' Yellow
+ Show-BackupInfo
  $answer=Read-Host '  Back up every file before compaction? [Y/n] (N skips backup, Q cancels)'
  if($answer -notin '','y','yes','n','no'){return}
  $backup=$answer -notin 'n','no'
@@ -820,7 +837,7 @@ if($open){throw 'Close Codex first. No files removed.'}
 Assert-Plan
 $null=Assert-Profile '-' verify
 if($Mode -in 'clean','reset'){
- Show-Line '  Backups contain private data and use local disk space.' Yellow
+ Show-BackupInfo
  $answer=Read-Host '  Back up every file before removal? [Y/n] (N skips backup and its space check, Q cancels)'
  if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
  $backup=$answer -notin 'n','no'

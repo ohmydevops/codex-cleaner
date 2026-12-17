@@ -291,6 +291,11 @@ check_space(){
  printf '  Required with reserve: %s bytes, available: %s bytes\n' "$required" "$free"
  ((free>=required)) || die "Need $((required-free)) more bytes. Nothing changed."
 }
+backup_info(){
+ printf '  Backup folder / %q\n' "$vault"
+ echo '  Uncompressed, unencrypted copies. Keep this folder private.'
+ echo '  SHA-256 checks each copy. Use [2] to restore original paths.'
+}
 snapshot(){
  local dir i f hash copy details total=0 dest=$HOME
  ((${#paths[@]})) || return 0
@@ -357,9 +362,12 @@ restore_snapshot(){
  } < "$dir/manifest"
  ((i)) || die 'Empty backup.'
  verify_storage "$reset" "$dir"
+ printf '  Verified %s files / %q\n' "$i" "$dir"
  printf '  Restore %s files. %s current files will be replaced.\n' "$i" "${#paths[@]}"
+ echo '  Other files stay in place. If interrupted, restore can be partial.'
  backup=0
  if ((${#paths[@]}));then
+  backup_info
   printf '  Back up every file being replaced? [Y/n] (Q cancels) > '
   read -r answer || exit 0
   case $answer in
@@ -368,8 +376,17 @@ restore_snapshot(){
    *) exit 0;;
   esac
  fi
- printf '  Type RESTORE > '
- read -r answer; [[ $answer == RESTORE ]] || exit 0
+ printf '  Type RESTORE to continue or V to view destination paths > '
+ read -r answer || exit 0
+ if [[ $answer == v || $answer == V ]];then
+  for ((j=0;j<${#targets[@]};j++));do
+   if [[ -n ${current[j]} ]];then printf '  [Replace] %q\n' "${targets[j]}"
+   else printf '  [Create] %q\n' "${targets[j]}";fi
+  done
+  printf '  Type RESTORE > '
+  read -r answer || exit 0
+ fi
+ [[ $answer == RESTORE ]] || exit 0
  verify_storage "$reset" "$dir"
  ((backup)) && snapshot
  for ((j=0;j<${#volumes[@]};j++));do
@@ -662,7 +679,8 @@ fi
 fi
 running && die 'Close Codex first.'
 if [[ $mode == clean || $mode == reset ]]; then
- printf '  Backups contain private data and use local disk space.\n  Back up every file before removal? [Y/n] (Q cancels) > '
+ backup_info
+ printf '  Back up every file before removal? [Y/n] (N skips backup and its space check, Q cancels) > '
  read -r answer || exit 0
  case $answer in
   Y|y|yes|YES|'') backup=1; action='Back up and remove';;

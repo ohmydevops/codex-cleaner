@@ -64,7 +64,7 @@ for mock_platform in "$(uname -s)"; do
  echo newconfig > "$cfg"
  [[ ! -e $old/work/a && ! -e $old/outputs/final.pdf && -e $old/work/repo/app.js ]]
  echo changed > "$db"
- bash "$script" restore <<< $'2\nN\nRESTORE'
+ bash "$script" restore <<< $'2\nN\nV\nRESTORE' | grep -F '[Replace]'
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
  bash "$script" reset <<< $'N\nRESET'
  [[ ! -e $old/work/a && -e $old/work/repo/app.js ]]

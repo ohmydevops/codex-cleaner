@@ -24,6 +24,7 @@ $global:backupChoice=''
 function Read-Host {param($Prompt)
  if($Prompt -like '*Back up every*'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
+ if($Prompt -like '*destination paths*'){return 'V'}
  $global:answer
 }
 $global:forbidProbe=$true
@@ -81,7 +82,8 @@ $global:answer='DELETE'
 if(!(Test-Path $linked) -or !(Test-Path $pair) -or (Test-Path $web)){throw 'Dependency check failed'}
 if((Test-Path $c) -or !(Test-Path $fresh) -or !(Test-Path $chat) -or !(Test-Path $project)){throw 'selection failed'}
 $global:answer='RESTORE'
-& $tool restore -Plain
+$preview=& $tool restore -Plain 6>&1 | Out-String
+if($preview -notmatch '\[Create\]'){throw 'Restore path preview missing'}
 if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
 $cfg="$root\.codex\config.toml"
 $db="$root\.codex\state_5.sqlite"

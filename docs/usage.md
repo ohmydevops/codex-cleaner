@@ -60,6 +60,8 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 - A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats and login data in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.
 - **M → 3** lists backups. Choose one and type `RESTORE`. The tool verifies files, offers to back up conflicts and restores the recorded paths. Keep the same account and storage layout. This is a file restore, not an atomic rollback. New unrelated files remain. Temporary files, locks or version changes can affect results.
 
+Each backup is a dated, uncompressed folder. Numbered copies such as `0.bin` map to original paths and SHA-256 digests in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep these files together with `manifest.sha256`. Choose **2** on the home screen and select a backup. At the final prompt, **V** lists every path marked **Create** or **Replace** before you confirm with `RESTORE`.
+
 ## Coverage and limits
 
 - The report covers selected local folders. It excludes the app installation, editor extensions, unrelated repositories and most system temp files. Windows uses logical file sizes. Unix summaries use disk blocks for directories and logical bytes for cleanup estimates. Free space can differ. The tool cannot cap chat growth.
