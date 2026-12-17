@@ -13,16 +13,26 @@ for mock_platform in "$(uname -s)"; do
  c="$TMPDIR/codex-clipboard-11111111-2222-3333-4444-555555555555.png"
  chat="$CODEX_HOME/sessions/abc.jsonl"; project="$CODEX_HOME/worktrees/project"
  fresh="$cache/1111111111111111_0"
- for f in "$a" "$b" "$c" "$chat" "$project" "$fresh";do echo abc > "$f";done
+ linked="$TMPDIR/codex-clipboard-55555555-2222-3333-4444-555555555555.png"
+ pair="$cache/1111111111111111_1"
+ mkdir -p "$root/Cache/Cache_Data"
+ web="$root/Cache/Cache_Data/cccccccccccccccc_0"
+ for f in "$a" "$b" "$c" "$chat" "$project" "$fresh" "$linked" "$pair" "$web";do echo abc > "$f";done
+ echo "$linked" > "$chat"
+ touch -t 202001011200 "$linked" "$pair" "$web"
  touch -t 202001011200 "$a" "$b" "$c" "$chat" "$project"
  bash "$script" list --top --plain
- bash -c "$(cat "$script")" codex-cleaner scan --plain | grep '2 files'
+ bash -c "$(cat "$script")" codex-cleaner scan --plain | grep '3 files'
+ bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
+ bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
  bash "$script" clean --clipboard <<< cancel | grep Cancelled
  [[ -f $a && -f $b && -f $c ]]
  if bash "$script" auto --clipboard 2>/dev/null;then exit 12;fi
- bash "$script" auto
+ bash "$script" auto --no-web
+ [[ -f $web ]]
  [[ ! -e $a && ! -e $b && -f $c && -f $chat && -f $project && -f $fresh ]]
  bash "$script" clean --clipboard <<< DELETE | grep Removed
+ [[ -f $linked && -f $pair && ! -e $web ]]
  [[ ! -e $c && -f $chat && -f $project && -f $fresh ]]
  echo "PASS: $mock_platform fixtures"
 done

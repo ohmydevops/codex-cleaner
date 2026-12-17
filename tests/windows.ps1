@@ -10,22 +10,30 @@ $chat="$root\.codex\sessions\test.jsonl"
 $a="$cache\aaaaaaaaaaaaaaaa_0"; $b="$logs\codex-desktop-abc.log"
 $c="$env:TEMP\codex-clipboard-11111111-2222-3333-4444-555555555555.png"
 $fresh="$cache\bbbbbbbbbbbbbbbb_0"
-foreach($p in $a,$b,$c,$chat,$project,$fresh){
+$linked="$env:TEMP\codex-clipboard-55555555-2222-3333-4444-555555555555.png"
+$pair="$cache\bbbbbbbbbbbbbbbb_1"
+$web="$env:APPDATA\Codex\web\Codex\Default\Cache\Cache_Data\cccccccccccccccc_0"
+foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
  $null=New-Item -ItemType File -Path $p -Force -Value 'content'
  if($p -ne $fresh){$file=Get-Item -LiteralPath $p;$file.CreationTimeUtc=[datetime]::UtcNow.AddDays(-50);$file.LastWriteTimeUtc=$file.CreationTimeUtc}
 }
+Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:busy){'Codex'}}
 function Read-Host {param($Prompt) $global:answer}
 $global:busy=$true
-if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '2 files')){throw 'Inline scan failed'}
+if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}
+if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){throw 'Code filter failed'}
+if(!(& $tool scan -NoCode -NoLogs -NoWeb -Plain | Select-String 'eligible    0 files')){throw 'Empty selection failed'}
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
 $global:answer='cancel'
 & $tool clean -Clipboard -Plain -Top | Select-Object -Last 4
 if(!(Test-Path $a) -or !(Test-Path $b) -or !(Test-Path $c)){throw 'cancel failed'}
-& $tool auto -Plain | Select-Object -Last 1
+& $tool auto -NoWeb -Plain | Select-Object -Last 1
+if(!(Test-Path $web)){throw 'Web cache deselection failed'}
 if((Test-Path $a) -or (Test-Path $b) -or !(Test-Path $c)){throw 'auto failed'}
 $global:answer='DELETE'
 & $tool clean -Plain -Clipboard | Select-Object -Last 1
+if(!(Test-Path $linked) -or !(Test-Path $pair) -or (Test-Path $web)){throw 'Dependency check failed'}
 if((Test-Path $c) -or !(Test-Path $fresh) -or !(Test-Path $chat) -or !(Test-Path $project)){throw 'selection failed'}
 'PASS'
