@@ -21,7 +21,7 @@ Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'Unexpected process check'};if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
- if($null -ne $global:menuKeys){return $global:menuKeys.Dequeue()}
+ if($null -ne $global:menuKeys){$global:prompts+=@($Prompt);return $global:menuKeys.Dequeue()}
  if($Prompt -match 'Back up .*\[Y/n\]'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
  if($Prompt -like '*destination paths*'){return 'V'}
@@ -59,29 +59,50 @@ $global:busy=$true
 # Exercise the real menu loop with scripted input in a redirected CI console.
 $menuSource=[IO.File]::ReadAllText($tool) -replace '(?m)^if .*IsInputRedirected.*$',''
 $menu=[scriptblock]::Create($menuSource.Replace('Clear-Host','Out-Null').Replace('$consoleState=Suspend-QuickEdit','$consoleState=$null'))
+function Get-AppxPackage {param($Name,$ErrorAction)
+ if($Name -ne 'OpenAI.Codex'){throw 'Unexpected package'}
+ [pscustomobject]@{Version='26.1000.20.0'}
+}
 function Test-Menu([string[]]$Keys){
  $global:menuKeys=[Collections.Queue]::new($Keys)
  try{
   $result=(& $menu menu -Plain | Out-String)
-  if($global:menuKeys.Count -or $result -notmatch '\[R\] Preview' -or $result -notmatch 'Local backup' -or $result -notmatch 'Projects, settings, automations' -or
-     $result -notmatch '\[1\] Full reset' -or $result -notmatch '\[2\] Restore' -or
-     $result -match 'Selective cleanup|Toggle|Would remove|\[3\]'){throw 'Unexpected menu flow'}
+  if($global:menuKeys.Count -or $result -notmatch 'Codex Desktop 26\.1000\.20\.0' -or
+     $result -notmatch 'Space used' -or $result -notmatch 'Free without backup.*Up to' -or
+     $result -notmatch '\[1\] Dry run.*\[2\] Full reset.*\[3\] Restore.*\[Q\] Quit' -or
+     $result -match 'Selective cleanup|Toggle|\[4\]'){throw 'Unexpected menu flow'}
   return $result
  }finally{$global:menuKeys=$null}
 }
 $result=Test-Menu @('q')
-if(($result.Trim() -split "\n").Count -gt 16 -or $result -notmatch '#[.#]{15}'){throw 'Expected compact visual preview'}
-if($result -match 'REVIEW CHANGES' -or $result -notmatch 'Pasted images \(Temp\)'){throw 'Expected automatic preview'}
+if(($result.Trim() -split "\n").Count -gt 7 -or ([regex]::Matches($result,'-{66}')).Count -ne 3 -or ([regex]::Matches($result,'[#.]{16}')).Count -ne 2){throw 'Expected two storage bars'}
+if($result -match 'REVIEW CHANGES|Pasted images|Local backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
+# Retained files must increase usage without inflating the amount that reset can free.
+$kept=Join-Path $env:CODEX_HOME 'skills\example\SKILL.md'
+$null=New-Item -ItemType File -Path $kept -Force
+[IO.File]::WriteAllBytes($kept,[byte[]]::new(1000000))
+$after=Test-Menu @('q')
+if($after -notmatch 'Space used.*1 MB' -or ($after -split 'Up to ')[1] -ne ($result -split 'Up to ')[1]){throw 'Wrong space totals'}
 if(!(& $tool paths -Plain | Select-String -SimpleMatch 'codex-clipboard-<UUID>.png')){throw 'Missing Temp explanation'}
-$result=Test-Menu @('1','r','q')
-if($result -notmatch 'Press R to preview' -or $result -match 'REVIEW CHANGES' -or ([regex]::Matches($result,'FULL RESET PREVIEW')).Count -ne 2){throw 'Open Codex must only allow preview'}
+$result=Test-Menu @('2','q')
+if($result -notmatch 'Close Codex and its CLI' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must block real reset'}
+$global:prompts=@()
+$trial=Test-Menu @('1','','RESET','q')
+if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and verify' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
+if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false
-$result=Test-Menu @('3','','RESET','q')
-if($result -match 'REVIEW CHANGES|About 0 B' -or $result -notmatch 'Choose 1 to review first'){throw 'Unexpected action'}
-if($result -notmatch 'Little space freed' -or $result -notmatch 'Free up to' -or $result -notmatch 'Permanent'){throw 'Unclear backup estimate'}
-if(([regex]::Matches((Test-Menu @('r','q')),'FULL RESET PREVIEW')).Count -ne 2){throw 'Refresh failed'}
-if((Test-Menu @('1','q','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
-if((Test-Menu @('1','n','','q')) -notmatch 'cannot undo(.|\n)*Cancelled'){throw 'Empty confirmation should cancel'}
+$global:prompts=@()
+$trial=Test-Menu @('1','n','RESET','q')
+if($trial -notmatch 'cannot undo' -or $trial -match 'Would back up' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
+$dryPrompts=$global:prompts -join '|'
+$global:prompts=@()
+$review=Test-Menu @('2','n','','q')
+if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
+if($review -notmatch 'Pasted images' -or $review -notmatch 'Little space freed' -or $review -notmatch 'Permanent' -or $review -notmatch 'Projects, settings, automations'){throw 'Missing reset details'}
+if($review -notmatch 'REVIEW CHANGES(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}
+if((Test-Menu @('1','q','q')) -notmatch 'Cancelled'){throw 'Expected dry run cancellation'}
+$null=Test-Menu @('3','q')
+
 if(!(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Menu preview changed files'}
 $global:busy=$true
 if(!(& ([scriptblock]::Create([IO.File]::ReadAllText($tool))) scan -Plain | Select-String '3 files')){throw 'Inline scan failed'}

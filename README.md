@@ -20,10 +20,14 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 
 ### Preview, reset or restore
 
-The preview opens automatically. **R** refreshes it. **Q** quits without making changes.
+The home screen shows your Codex Desktop version, storage used and how much you could free without a backup.
 
-- **1 · Full reset** — Close Codex and its CLI first. Review the updated file count and choose whether to back up. Enter accepts the backup. Only typing `RESET` starts deletion.
-- **2 · Restore backup** — Choose a backup, review the destination paths with **V** and type `RESTORE` to confirm.
+| Key | Action |
+| --- | --- |
+| **1** | **Dry run** · Try the same prompts, including `RESET`, even with Codex open. No files change and no backup is created. |
+| **2** | **Full reset** · Close Codex and its CLI. Review the files, choose a backup and type `RESET` to apply the changes. |
+| **3** | **Restore** · Select a backup. Press **V** to review paths and type `RESTORE` to confirm. |
+| **Q** | Quit |
 
 > [!WARNING]
 > A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.

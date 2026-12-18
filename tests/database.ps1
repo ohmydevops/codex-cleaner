@@ -111,6 +111,14 @@ Assert-Blocked $tool check '*No valid WAL frames*'
 $held=[IO.File]::Open("$file-shm",'Open','Read','ReadWrite')
 try{Assert-Blocked $tool check '*Database busy*'}finally{$held.Dispose()}
 & $tool check -Plain
+# Even the exact reset confirmation must never checkpoint WAL or create a backup during rehearsal.
+$auth=Join-Path $env:CODEX_HOME 'auth.json'
+[IO.File]::WriteAllText($auth,'test-login')
+$beforeTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
+$trial=& $tool simulate -Plain 6>&1 | Out-String
+if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'deletes auth.json without backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and verify 1 files'){throw 'Missing simulation steps'}
+$afterTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
+if(Compare-Object $beforeTrial $afterTrial){throw 'Simulation changed fixture files'}
 $script:cancel=$true
 try{& $tool reset -Plain | Out-Null}finally{$script:cancel=$false}
 if((Get-FileHash -LiteralPath $file).Hash -ne $original -or (Get-FileHash -LiteralPath "$file-wal").Hash -ne $walBefore){throw 'Cancelled reset modified database or WAL'}

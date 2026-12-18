@@ -1,7 +1,7 @@
 # Codex Cleaner | Windows PowerShell 5.1+ | no modules required
 [CmdletBinding()]
 param(
- [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run')][string]$Mode='menu',
+ [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate')][string]$Mode='menu',
  [ValidateRange(1,3650)][int]$Days=30,
  [switch]$Interactive, [switch]$NoWeb, [switch]$NoCode, [switch]$NoLogs,
  [switch]$Clipboard, [switch]$Top, [switch]$Plain
@@ -12,13 +12,14 @@ if ($Mode -eq 'help') {
   CODEX CLEANER  /  Windows
   .\codex-cleaner.ps1 [scan|list|clean|auto] [-Days 30] [-Clipboard] [-Top] [-Plain]
 
-  menu    Preview full reset and offer backup or restore
+  menu    Show disk usage, dry run, full reset and restore
   scan    Storage report only
   list    Preview all eligible paths
   clean   Preview, then type DELETE to remove those files permanently
   auto    Unattended cache + desktop logs only, minimum age 30 days
   paths   Show detected storage locations
-  dry-run Simulate a full reset without writing files
+  dry-run List reset targets without writing files
+  simulate Rehearse all reset prompts without writing files
   check   Verify local storage and SQLite compatibility
   database  Compact diagnostic logs with an optional backup
   reset   Reset local Codex data after a separate confirmation
@@ -35,11 +36,13 @@ if ($Mode -eq 'help') {
 if ($Mode -eq 'menu' -and ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected)){$Mode='scan'}
 if ($Mode -eq 'auto' -and ($Clipboard -or $Days -lt 30)) {throw 'Auto requires 30+ days and excludes clipboard files.'}
 if (!$env:LOCALAPPDATA -or !$env:APPDATA -or !$env:USERPROFILE) {throw 'Use the Bash edition on macOS and Linux.'}
+$divider='  '+('-'*66)
 $color = !$Plain -and !$env:NO_COLOR -and ![Console]::IsOutputRedirected
 function Show-Line([string]$Message,[string]$Tint='Gray'){
  if($color -and $Message -match '^  (.{23})  ([#.]{16})  (.+)$'){
   Write-Host ('  '+$Matches[1]+'  ') -NoNewline -ForegroundColor White
-  Write-Host ($Matches[2].Replace('#',[char]9642).Replace('.',[char]183)) -NoNewline -ForegroundColor Cyan
+  $barTint=if($Tint -eq 'Green'){'Green'}else{'Cyan'}
+  Write-Host ($Matches[2].Replace('#',[char]9642).Replace('.',[char]183)) -NoNewline -ForegroundColor $barTint
   Write-Host ('  '+$Matches[3]) -ForegroundColor $Tint
  }elseif($color){Write-Host $Message -ForegroundColor $Tint}else{Write-Output $Message}
 }
@@ -183,7 +186,7 @@ function Read-WalGroup([string]$Path,[string]$Name,[string]$Action){
    if($wal.Read($header,0,32) -ne 32 -or [BitConverter]::ToString($header,0,8) -notmatch '^37-7F-06-8[23]-00-2D-E2-18$' -or
       [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($header,8)) -ne $page -or ($wal.Length-32)%($page+24)){throw "Invalid write-ahead log. $Name"}
   }
-  if($Action -eq 'check' -and $Mode -eq 'menu'){return}
+  if($Action -eq 'simulate'){$state.PendingWal=$true;return}
   if($Action -eq 'final' -or $Action -eq 'compact'){throw 'Database reopened. Close Codex and retry.'}
   $signature=foreach($suffix in '','-wal','-shm'){
    $stream=$handles[$suffix]
@@ -763,18 +766,99 @@ function Restore-Snapshot {
  }
  Write-Host "  Restored and verified $i files."
 }
-function Show-Verification {
- $problem=$null
- try{$null=Assert-Profile}catch{$problem=$_.Exception.Message}
- if($Mode -eq 'menu'){
-  $free=try{"$(Format-Size (Get-AvailableBytes $vault)) free on $([IO.Path]::GetPathRoot($vault))"}catch{'Free space unknown'}
-  $status=if($problem -like 'Close Codex*'){'Preview only | Close Codex to reset'}else{'No files changed'}
-  $tint=if($problem){'Yellow'}else{'Green'}
-  Show-Line ('  {0,-35} {1,30}' -f $status,$free) $tint
-  if($problem -and $problem -notlike 'Close Codex*'){Show-Line "  [!] Reset blocked. $problem" Yellow}
- }elseif($problem){throw $problem}
- else{Show-Line '  Storage verified.' Green}
+function Get-ResetWorkingBytes {
+ $total=0L
+ $biggest=0L
+ foreach($file in $stateTargets.Values){
+  $total+=$file.Length
+  $biggest=[math]::Max($biggest,$file.Length)
+ }
+ return $total+2*$biggest
 }
+
+# Deliberately separate simulation from all write paths, including WAL checkpointing.
+function Show-ResetSimulation {
+ Show-Line $divider DarkGray
+ Show-Line '  DRY RUN   /   Simulated steps only' Cyan
+ $working=Get-ResetWorkingBytes
+ try{
+  if($backup){Assert-Space ($backupBytes+$working) ($backupItems.Count+$stateTargets.Count) 'Backup and working space'}
+  elseif($working){Assert-Space $working $stateTargets.Count 'Reset working space'}
+ }catch{Show-Line "  [!] $($_.Exception.Message)" Yellow}
+ if($backup){
+  Show-Line "  Would back up and verify $($backupItems.Count) files ($(Format-Size $backupBytes))."
+  if($Interactive -and ![Console]::IsOutputRedirected){
+   foreach($label in 'Would back up','Would verify'){
+    $i=0
+    foreach($item in $backupItems){$i++;Show-Step $label $i $backupItems.Count $item.FullName}
+   }
+  }
+ }
+ if($stateTargets.Count){
+  Show-Line "  Would clear history in $($stateTargets.Count) files and verify databases."
+ }
+ $count=0
+ $size=0L
+ foreach($item in $plan){
+  if($stateTargets.ContainsKey($item.FullName)){continue}
+  $count++
+  $size+=$item.Length
+  if($Interactive -and ![Console]::IsOutputRedirected){Show-Step 'Would remove' $count ($plan.Count-$stateTargets.Count) $item.FullName}
+ }
+ Show-Line "  Would remove $count files ($(Format-Size $size))."
+ Show-Line $divider DarkGray
+ Show-Line '  Dry run complete. No files changed. No backup created.' Green
+}
+
+
+function Get-DesktopLabel {
+ # The Appx module is unavailable in some PowerShell 7 hosts.
+ try{
+  $version=(Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | Select-Object -First 1).Version
+  if($version -match '^\d+(\.\d+){2,3}$'){return "Codex Desktop $version"}
+ }catch{}
+ try{
+  $key='HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+  $versions=foreach($pkg in (Get-ChildItem -LiteralPath $key -ErrorAction Stop)){
+   if($pkg.PSChildName -match '^OpenAI\.Codex_(\d+\.\d+\.\d+\.\d+)_\w+__2p2nqsd0c76g0$'){[version]$Matches[1]}
+  }
+  if($versions){return "Codex Desktop $(($versions | Sort-Object -Descending | Select-Object -First 1))"}
+ }catch{}
+ return 'Codex Desktop (version unknown)'
+}
+
+# Count retained files for the overview only. Never include these paths in a reset.
+function Measure-KeptFolder([string]$Path) {
+ if(![IO.Directory]::Exists($Path) -or !(Test-Physical $Path)){return 0L}
+ $size=0L
+ $dirs=[Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+ $dirs.Push([IO.DirectoryInfo]::new($Path))
+ while($dirs.Count){
+  $dir=$dirs.Pop()
+  try{
+   foreach($entry in $dir.EnumerateFileSystemInfos()){
+    if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+    if($entry -is [IO.FileInfo]){$size+=$entry.Length}else{$dirs.Push($entry)}
+   }
+  }catch{$state.Partial=$true}
+ }
+ return $size
+}
+
+function Show-SpaceSummary([long]$Used,[long]$Recoverable){
+ $rule=$divider
+ $width=16
+ $usedBar=if($Used){'#'*$width}else{'.'*$width}
+ $n=if($Used){[math]::Min($width,[int][math]::Round($width*$Recoverable/$Used))}else{0}
+ $freeBar=('#'*$n)+('.'*($width-$n))
+ Show-Line $rule DarkGray
+ Show-Line ('  {0,-23}  {1}  {2,23}' -f 'Space used',$usedBar,(Format-Size $Used)) White
+ Show-Line ('  {0,-23}  {1}  {2,23}' -f 'Free without backup',$freeBar,"Up to $(Format-Size $Recoverable)") Green
+ Show-Line $rule DarkGray
+ if($state.Unsafe){Show-Line '  Incomplete scan. Reset blocked.' Yellow}
+ elseif($state.Partial){Show-Line '  Some folders could not be counted.' Yellow}
+}
+
 function Suspend-QuickEdit {
  # Legacy console selection can suspend all output until Esc or Enter.
  if($Host.Name -ne 'ConsoleHost' -or $env:WT_SESSION){return}
@@ -805,45 +889,41 @@ if($Mode -eq 'menu'){
  try{
   while($true){
    try{Clear-Host}catch{Write-Host ''}
-   Show-Line '  CODEX CLEANER                                   FULL RESET PREVIEW' Cyan
    $previewOK=$false
    try{
-    Show-Verification
-    $menuPreview=$true
     & $entry -Mode dry-run -Plain:$Plain -Interactive
     $previewOK=$true
    }catch{Show-Line "  Preview failed. $($_.Exception.Message)" Yellow}
-   if($previewOK){Show-Line '  [R] Preview     [1] Full reset     [2] Restore     [Q] Quit' Cyan}
-   else{Show-Line '  [R] Retry preview   [2] Restore backup   [Q] Quit' Cyan}
-   while($true){
-    $choice=Read-Host '  Choose'
-    if($null -eq $choice -or $choice -eq 'q'){return}
-    if($choice -in 'r','preview'){break}
-    if($choice -eq 'RESET' -and $previewOK){
-     Show-Line '  Choose 1 to review first.' Yellow
-     continue
-    }
-    if($choice -ne '2' -and !($previewOK -and $choice -eq '1')){continue}
-    try{
-     if(Test-Open){
-      Show-Line '  Close Codex and its CLI first. Press R to preview.' Yellow
-      continue
-     }
+   if($previewOK){Show-Line '  [1] Dry run      [2] Full reset      [3] Restore      [Q] Quit' Cyan}
+   else{Show-Line '  [R] Retry      [3] Restore      [Q] Quit' Cyan}
+   Show-Line $divider DarkGray
+   $choice=Read-Host '  Choose'
+   if($null -eq $choice -or $choice -eq 'q'){return}
+   if($choice -notin '1','2','3' -or (!$previewOK -and $choice -ne '3')){continue}
+   try{
+    if($choice -ne '1' -and (Test-Open)){
+     Show-Line '  Close Codex and its CLI first. Dry run is available.' Yellow
+    }else{
      try{Clear-Host}catch{}
-     # Rebuild the plan after closing Codex. Never delete from the preview.
-     if($choice -eq '1'){& $entry -Mode reset -Plain:$Plain -Interactive}
-     else{& $entry -Mode restore -Plain:$Plain -Interactive}
-    }catch{Show-Line $_.Exception.Message Yellow}
-    if((Read-Host '  [Enter] Back   [Q] Quit') -eq 'q'){return}
-    break
-   }
+     # Rebuild the plan for each action. Simulations never switch into reset.
+     switch($choice){
+      '1' {& $entry -Mode simulate -Plain:$Plain -Interactive}
+      '2' {& $entry -Mode reset -Plain:$Plain -Interactive}
+      '3' {& $entry -Mode restore -Plain:$Plain -Interactive}
+     }
+    }
+   }catch{Show-Line $_.Exception.Message Yellow}
+   Show-Line $divider DarkGray
+   if((Read-Host '  [Enter] Back   [Q] Quit') -eq 'q'){return}
+
   }
  }finally{
   if($consoleState){$null=[CodexCleaner.ConsoleMode]::SetConsoleMode($consoleState.Handle,$consoleState.Flags)}
  }
 }
 if($Mode -eq 'check'){
- Show-Verification
+ $null=Assert-Profile
+ Show-Line '  Storage verified.' Green
  return
 }
 if($Mode -eq 'database'){
@@ -886,7 +966,8 @@ if($Mode -eq 'restore'){
  Restore-Snapshot
  return
 }
-$reset=$Mode -in 'reset','dry-run'
+$simulate=$Mode -eq 'simulate'
+$reset=$Mode -in 'reset','dry-run','simulate'
 if($reset -and $custom){
  if($Mode -eq 'reset'){throw 'Reset requires default Codex home, SQLite and log paths.'}
  Show-Line '  Partial estimate. Custom Codex storage excluded.' Yellow
@@ -900,7 +981,8 @@ $largest=New-Object 'System.Collections.Generic.List[object]'
 $dbTargets=@{}
 $jsonTargets=@{}
 $stateTargets=@{}
-$state=@{WalBytes=0L;Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false}
+$summary=$Mode -eq 'dry-run' -and $Interactive
+$state=@{Kept=0L;Partial=$false;WalBytes=0L;Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false}
 $selected=@{'Browser cache'=!$NoWeb;'Code cache'=!$NoCode;'Desktop logs'=!$NoLogs;'Pasted images'=[bool]$Clipboard}
 $refs=@{}
 # Search raw filenames in bounded chunks. No transcript text is printed or stored.
@@ -942,8 +1024,14 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
   $checking=$Clipboard -and $Kind -eq 'home' -and ($dir -eq $rootPath -or $dir.Substring($rootPath.Length+1).Split('\')[0] -in 'sessions','archived_sessions','sqlite')
   try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{if($checking){$state.Incomplete=$true};if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
   foreach($f in $entries){
+   if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){
+    if($summary -and !($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+     if($f -is [IO.FileInfo]){$state.Kept+=$f.Length}
+     else{$state.Kept+=Measure-KeptFolder $f.FullName}
+    }
+    continue
+   }
    if(($reset -or $checking) -and $f -is [IO.FileInfo] -and $f.Name -match $protectedFilePattern -and ($checking -or $f.FullName -ne $loginPath)){continue}
-   if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){continue}
    if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){
     if($checking -and ($dir -ne $rootPath -or $f.Name -match '^(sessions|archived_sessions|sqlite)$|\.(sqlite|json)')){$state.Incomplete=$true}
     if($critical -and $Kind -ne 'chats'){$state.Unsafe=$true};$state.Skipped++;continue
@@ -980,7 +1068,11 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
     'web' {$sub -match '^(Default\\(Partitions\\[a-z0-9%._-]+\\)?)?(Cache\\Cache_Data|Code Cache\\(js|wasm))\\[a-f0-9]{16}_[01]$'}
     default {$false}
    }
-   if(!$match -and ($Kind -eq 'clip' -or ($reset -and $Kind -in 'web','logs'))){continue}
+   if(!$match -and $Kind -eq 'clip'){continue}
+   if(!$match -and $reset -and $Kind -in 'web','logs'){
+    if($summary){$state.Kept+=$f.Length}
+    continue
+   }
    if($match -and $Kind -eq 'web'){
     $key=if($sub -match 'Code Cache\\'){'Code cache'}else{'Browser cache'}
    }
@@ -1035,7 +1127,13 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
 }
 if($reset){
  $Clipboard=$false
+ if($summary){Show-Line ('  {0,-30}{1,36}' -f 'CODEX CLEANER',(Get-DesktopLabel)) Cyan}
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write('  Scanning local files...')}
+ if($summary){
+  foreach($folder in $vault,"$env:USERPROFILE\.cache\codex-runtimes","$env:LOCALAPPDATA\OpenAI\Codex"){
+   $state.Kept+=Measure-KeptFolder $folder
+  }
+ }
  Add-Tree $chatRoot 'Chat files' chats
 }
 if(!$reset -or !$custom){Add-Tree $base 'Other Codex home' home}
@@ -1046,21 +1144,26 @@ Add-Tree (Join-Path $env:USERPROFILE '.cache\codex-runtimes') 'Runtimes'
 Add-Tree (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex') 'Local tools'
 }
 Add-Tree $env:TEMP 'Pasted images' clip
-$open=if($Mode -eq 'dry-run'){$false}else{Test-Open}
+$open=if($Mode -in 'dry-run','simulate'){$false}else{Test-Open}
 $sum=0L;$max=1L;$ready=0L
 foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$k]);$ready+=[long]$eligible[$k]}
 if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
  $stateTargets=$dbTargets+$jsonTargets
- $rule='  '+('-'*66)
+ $rule=$divider
  $bytes=$state.WalBytes;$backupBytes=$state.WalBytes;$hasAuth=$false
  foreach($f in $plan){
   $bytes+=$f.Length
   if($f.Name -eq 'auth.json'){$hasAuth=$true}else{$backupBytes+=$f.Length}
  }
- if(!$dry){Show-Line '  FULL RESET   /   REVIEW CHANGES' Cyan}
- elseif(!$Interactive){Show-Line '  FULL RESET   /   PREVIEW' Cyan}
+ if($summary){
+  Show-SpaceSummary ($sum+$state.Kept) $bytes
+  return
+ }
+ if($simulate){Show-Line '  DRY RUN   /   REVIEW CHANGES               No files will change' Cyan}
+ elseif(!$dry){Show-Line '  FULL RESET   /   REVIEW CHANGES' Yellow}
+ else{Show-Line '  FULL RESET   /   PREVIEW' Cyan}
  Show-Line $rule DarkGray
  $maxSize=[long]1
  foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
@@ -1078,22 +1181,19 @@ if($reset){
   }
   Show-Line ('  {0,-19}{1,-25}{2,22}' -f 'No backup',"Free up to $(Format-Size $bytes)",'Permanent') White
  }else{Show-Line '  Nothing to reset.'}
- if($dry){Show-Line '  [-] Clear  Local chats, archives, work files and outputs' Yellow}
+ Show-Line $divider DarkGray
+ Show-Line '  [-] Clear  Chats, archives and work + outputs in Documents\Codex' Yellow
  Show-Line '  [+] Keep   Projects, settings, automations and DB structure' Green
  if(!$dry){
-  Show-Line "  [-] Reset  $($plan.Count-$stateTargets.Count) files removed, $($stateTargets.Count) files edited" Yellow
-  Show-Line '             Clears chat history, archives and Documents\Codex work' Yellow
-  Show-Line '             Includes outputs. Git repositories stay intact.' Yellow
+  Show-Line "             $($plan.Count-$stateTargets.Count) files to remove, $($stateTargets.Count) to edit. Git repos stay."
  }
  if($hasAuth){Show-Line '  [!] Reset deletes auth.json without backup. You may sign out.' Yellow}
  if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
 
  if($dry){
-  if(!$Interactive){
-   $i=0
-   foreach($f in $plan){$i++;$label=if($stateTargets.ContainsKey($f.FullName)){'Would clear history'}else{'Would remove'};Show-Step $label $i $plan.Count $f.FullName}
-   Show-Line '  Preview complete. No files changed. No backup created.' Green
-  }elseif(!$menuPreview){Show-Line '  Preview complete. No files changed.' Green}
+  $i=0
+  foreach($f in $plan){$i++;$label=if($stateTargets.ContainsKey($f.FullName)){'Would clear history'}else{'Would remove'};Show-Step $label $i $plan.Count $f.FullName}
+  Show-Line '  Preview complete. No files changed. No backup created.' Green
   return
  }
  if(!$plan.Count){Show-Line '  Nothing to reset.';return}
@@ -1136,10 +1236,23 @@ if($Mode -ne 'auto'){foreach($f in $plan){Show-Line ("  {0,10}  {1}" -f (Format-
 if($Mode -eq 'list' -or !$plan.Count){return}
 }
 if($open){throw 'Close Codex first. No files removed.'}
+if($reset){Show-Line $divider DarkGray}
 if($Interactive -and $reset){Show-Line '  Checking files before reset...' Cyan}
-Assert-Plan
-$null=Assert-Profile '-' verify
-if($Mode -in 'clean','reset'){
+if($simulate){
+ try{Assert-Plan}catch{Show-Line '  [!] Files changed or scan incomplete. Real reset would stop.' Yellow}
+ if(Test-Open){Show-Line '  Close Codex and its CLI for a real reset. Database checks deferred.' Yellow}
+ else{
+  try{
+   $null=Assert-Profile '-' simulate $true
+   if($state.PendingWal){Show-Line '  Full WAL verification runs only during real reset.' Yellow}
+  }
+  catch{Show-Line "  [!] Real reset blocked. $($_.Exception.Message)" Yellow}
+ }
+}else{
+ Assert-Plan
+ $null=Assert-Profile '-' verify
+}
+if($Mode -in 'clean','reset','simulate'){
  $backupItems=@($plan | Where-Object {$_.Name -notmatch $protectedFilePattern})
  $backup=$false
  if($backupItems.Count){
@@ -1154,7 +1267,13 @@ if($Mode -in 'clean','reset'){
  $action=if($backup){'Back up first, then reset'}else{'Permanently delete'}
  if(!$reset -and $backup){$action='Back up first, then delete'}
  if($reset -and !$backup){$action='Reset without backup -'}
+ if($reset){
+  Show-Line $divider DarkGray
+  if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
+  else{Show-Line '  FULL RESET   /   This will change your files.' Yellow}
+ }
  if((Read-Host "  $action ($($plan.Count) items)? Type $word") -cne $word){Show-Line '  Cancelled.';return}
+ if($simulate){Show-ResetSimulation;return}
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
  if($reset){
@@ -1164,12 +1283,7 @@ if($Mode -in 'clean','reset'){
  }else{$null=Assert-Profile}
  $working=0L
  if($reset -and $stateTargets.Count){
-  $largestState=0L
-  foreach($file in $stateTargets.Values){
-   $working+=$file.Length
-   $largestState=[math]::Max($largestState,$file.Length)
-  }
-  $working+=2*$largestState
+  $working=Get-ResetWorkingBytes
   if(!$backup){Assert-Space $working $stateTargets.Count 'Reset working space'}
  }
  if($backup){
@@ -1198,7 +1312,7 @@ foreach($f in $plan){
   if(!(Test-Target $f.FullName $reset)){continue}
   [IO.File]::Delete($f.FullName)
   $bytes+=$f.Length;$removed++
-  Show-Step Removed $removed $plan.Count $f.FullName
+  Show-Step Removed $removed ($plan.Count-$stateTargets.Count) $f.FullName
  }catch{Write-Warning $_.Exception.Message}
 }
 if($stateTargets.Count){Show-Line "  Cleared history in $($stateTargets.Count) files. Kept projects and settings." Green}

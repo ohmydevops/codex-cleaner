@@ -1,35 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="515" viewBox="0 0 900 515" role="img" aria-labelledby="title">
-<title id="title">Windows PowerShell example. Full reset preview, estimated space freed and backup options.</title>
-<rect width="900" height="515" rx="16" fill="#0c1522"/>
-<path d="M0 49H900 M40 144H860 M40 295H860 M40 381H860" stroke="#304156"/>
-<g font-family="Consolas, monospace" font-size="18" fill="#e9f2fb">
-<text x="40" y="31" font-size="16" fill="#a5b8d0">PS &gt; .\codex-cleaner.ps1</text>
-<text x="858" y="31" font-size="16" fill="#a5b8d0" text-anchor="end">Windows PowerShell</text>
-<g fill="#65e5ff" font-weight="bold" font-size="21">
-<text x="40" y="88">CODEX CLEANER</text><text x="858" y="88" text-anchor="end">FULL RESET PREVIEW</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="318" viewBox="0 0 900 318" role="img" aria-labelledby="title">
+<title id="title">Windows PowerShell example. Codex uses 14.85 GB. Reset without backup could free up to 9.27 GB.</title>
+<rect width="900" height="318" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 103H860 M40 203H860 M40 261H860" stroke="#304156"/>
+<g font-family="Consolas, monospace" font-size="19" fill="#e9f2fb">
+<g font-size="16" fill="#a5b8d0">
+<text x="40" y="31">PS &gt; .\codex-cleaner.ps1</text>
+<text x="858" y="31" text-anchor="end">Windows PowerShell</text>
 </g>
-<text x="40" y="122">No files changed</text><text x="858" y="122" text-anchor="end">85 GB free on C:\</text>
-<g transform="translate(0,-54)">
-<g fill="#c6d9eb">
-<text x="40" y="211">Chats and archives</text><text x="40" y="241">Databases and app data</text>
-<text x="40" y="271">Pasted images (Temp)</text><text x="40" y="301">Chat work and outputs</text><text x="40" y="331">Cache and logs</text>
+<g fill="#65e5ff">
+<text x="40" y="85" font-weight="bold">CODEX CLEANER</text>
+<text x="858" y="85" text-anchor="end">Codex Desktop 26.1215.2850.0</text>
 </g>
-<path d="M365 205h288 M365 235h288 M365 265h288 M365 295h288 M365 325h288" stroke="#304156" stroke-width="9" stroke-dasharray="11 7"/>
-<path d="M365 205h288 M365 235h126 M365 265h90 M365 295h72 M365 325h54" stroke="#65e5ff" stroke-width="9" stroke-dasharray="11 7"/>
-<g text-anchor="end">
-<text x="858" y="211">3.5 GB</text><text x="858" y="241">1.4 GB</text><text x="858" y="271">1 GB</text><text x="858" y="301">900 MB</text><text x="858" y="331">700 MB</text>
+<text x="40" y="138">Space used</text>
+<text x="40" y="178">Free without backup</text>
+<path d="M338 132h288" stroke="#65e5ff" stroke-width="10" stroke-dasharray="11 7"/>
+<path d="M338 172h288" stroke="#304156" stroke-width="10" stroke-dasharray="11 7"/>
+<path d="M338 172h180" stroke="#65e8ac" stroke-width="10" stroke-dasharray="11 7"/>
+<text x="858" y="138" text-anchor="end">14.85 GB</text>
+<text x="858" y="178" text-anchor="end" fill="#65e8ac">Up to 9.27 GB</text>
+<g fill="#65e5ff">
+<text x="40" y="238">[1] Dry run</text>
+<text x="250" y="238">[2] Full reset</text>
+<text x="500" y="238">[3] Restore</text>
+<text x="858" y="238" text-anchor="end">[Q] Quit</text>
 </g>
-</g>
-<g fill="#c6d9eb">
-<text x="40" y="329">Local backup</text><text x="290" y="329">Little space freed</text>
-<text x="858" y="329" text-anchor="end">~7.5 GB backup</text>
-</g>
-<text x="40" y="361">No backup</text><text x="290" y="361">Free up to 7.5 GB</text>
-<text x="858" y="361" text-anchor="end">Permanent</text>
-<g xml:space="preserve">
-<text x="40" y="407" fill="#ffce78">[-] Clear  Local chats, archives, work files and outputs</text>
-<text x="40" y="433" fill="#65e8ac">[+] Keep   Projects, settings, automations and DB structure</text>
-<text x="40" y="459" fill="#ffce78">[!] Reset deletes auth.json without backup. You may sign out.</text>
-<text x="40" y="493" fill="#65e5ff">[R] Preview     [1] Full reset     [2] Restore     [Q] Quit</text>
-</g>
+<text x="40" y="295">Choose:</text><path d="M138 296h12" stroke="#e9f2fb" stroke-width="3"/>
 </g></svg>
