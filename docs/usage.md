@@ -1,10 +1,17 @@
 ## Compatibility and recovery
 
-Startup automatically checks storage. `check` repeats the reset check. Close Codex and its CLI before making changes. No exact desktop or CLI release is required. Routine cache and log cleanup checks its own paths. For reset, the tool checks the schemas of the Codex databases it finds. Unknown databases, SQLite sidecars or an unsupported schema block reset. Do not remove sidecars manually. Windows uses the system library `winsqlite3.dll` through a small C# wrapper embedded in the PowerShell script. No separate runtime or module installation is needed. If PowerShell blocks `Add-Type` or the library lacks a required feature, database verification stops. macOS/Linux use Python 3 with `sqlite3`. A restore requires a verified manifest and valid destination paths.
+Close Codex and its CLI before changing files. On Windows the preview checks for open files and recognized database names. Run `check` for full schema validation. Windows uses the system library `winsqlite3.dll` via C# embedded in the PowerShell script. PowerShell must allow `Add-Type`. No additional installation is needed. macOS/Linux use Python 3 with `sqlite3`. A restore requires a verified manifest and valid destination paths.
 
 The menu opens with a read-only preview. **R** refreshes it and **Q** quits. Close Codex and its CLI, then choose **1** to rescan, review the reset and choose a backup. Only `RESET` starts deletion. **2** opens backup restore. The standalone `dry-run` command lists each path without prompting for changes.
 
-The first line reports usage across scanned folders. The bars show only reset targets. Estimates use logical file sizes. A backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+The Windows bars compare the size of reset targets. The no-backup estimate is an upper bound because some rows and the database structure remain. A backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+
+### Windows database handling
+
+- A `-wal` file may contain committed changes. The `-shm` file indexes those changes. Leave both in place. During verification the cleaner checks exclusive access, copies the main file and WAL to temporary storage and asks SQLite to rebuild the index. The menu preview skips the copy. A busy file, orphan, rollback journal or unknown schema stops changes.
+- After confirmation, SQLite checkpoints the original WAL. A requested backup then includes a standalone database. Even without backup you need working space for staging. The cleaner clears rows in copies, compacts them and checks schema, row counts, integrity and foreign keys before replacing any database.
+- Reset keeps project names, paths, order, appearance, preferences, automation definitions and migration history. It clears thread data, automation runs, logs and recognized history and draft keys in SQLite and both desktop JSON files. Automation targets pointing to removed chats may need updating. A future schema requires review.
+- Each file is replaced separately. An interruption can leave a partial reset. Keep a backup. This is not a secure erase.
 
 The Windows `database` command offers a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. Chat and project databases stay intact.
 
@@ -55,7 +62,7 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 ## Backup and local reset
 
 - Manual cleanup and reset ask about backup first. Enter accepts the default **yes**. Free space must cover the selected bytes, 64 KiB per file and the larger of 5% or 64 MiB. If space is unknown or insufficient, the operation stops. `N` skips backup and its space check. The tool cannot undo unbacked changes. Working space for copying restored files or compacting SQLite can still be required. Confirm with `DELETE` for routine cleanup or `RESET` for local reset. Keep the app, CLI and related processes closed. Unattended `auto` has no prompts or backup.
-- **Reset includes files of all ages.** It removes recognized local session files, archives, SQLite databases, app preferences, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. The sidebar can lose project references. OS keychain credentials and remote data are outside scope.
+- **Reset includes files of all ages.** It removes recognized local session files, archives, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. Windows preserves project definitions as described above. The Bash edition may remove database files and project references. OS keychain credentials and remote data are outside scope.
 - **Sign-in** · Full reset deletes `auth.json` without a backup. Routine cleanup leaves it alone. Restore ignores this file in older backups, which may still contain credentials.
 - **Full reset includes work files and final deliverables** inside `Documents/Codex/YYYY-MM-DD/<chat>/{work,outputs}`. It skips the chat containing the working directory or script. Git repositories, worktrees, skills, plugins, Codex image and attachment folders, installed tools and `config.toml` are excluded. This is a local state reset, not an uninstall. Custom storage settings can block it.
 - A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats and sensitive files in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.

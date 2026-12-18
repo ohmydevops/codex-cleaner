@@ -1,15 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="515" viewBox="0 0 900 515" role="img" aria-labelledby="title">
 <title id="title">Windows PowerShell example. Full reset preview, estimated space freed and backup options.</title>
-<rect width="900" height="600" rx="16" fill="#0c1522"/>
-<path d="M0 49H900 M40 144H860 M40 350H860 M40 448H860" stroke="#304156"/>
+<rect width="900" height="515" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 144H860 M40 295H860 M40 381H860" stroke="#304156"/>
 <g font-family="Consolas, monospace" font-size="18" fill="#e9f2fb">
 <text x="40" y="31" font-size="16" fill="#a5b8d0">PS &gt; .\codex-cleaner.ps1</text>
 <text x="858" y="31" font-size="16" fill="#a5b8d0" text-anchor="end">Windows PowerShell</text>
 <g fill="#65e5ff" font-weight="bold" font-size="21">
 <text x="40" y="88">CODEX CLEANER</text><text x="858" y="88" text-anchor="end">FULL RESET PREVIEW</text>
 </g>
-<text x="40" y="122">9.10 GB in scanned folders</text><text x="858" y="122" text-anchor="end">85 GB free on C:\</text>
-<text x="40" y="177" font-weight="bold">WHAT RESET WOULD DELETE</text><text x="858" y="177" text-anchor="end">1000 files   7.5 GB</text>
+<text x="40" y="122">No files changed</text><text x="858" y="122" text-anchor="end">85 GB free on C:\</text>
+<g transform="translate(0,-54)">
 <g fill="#c6d9eb">
 <text x="40" y="211">Chats and archives</text><text x="40" y="241">Databases and app data</text>
 <text x="40" y="271">Pasted images (Temp)</text><text x="40" y="301">Chat work and outputs</text><text x="40" y="331">Cache and logs</text>
@@ -19,15 +19,17 @@
 <g text-anchor="end">
 <text x="858" y="211">3.5 GB</text><text x="858" y="241">1.4 GB</text><text x="858" y="271">1 GB</text><text x="858" y="301">900 MB</text><text x="858" y="331">700 MB</text>
 </g>
-<text x="40" y="373" fill="#65e5ff">ESTIMATED SPACE FREED</text>
-<text x="40" y="396">With backup</text><text x="266" y="396">Almost no space freed</text>
-<text x="266" y="417" fill="#c6d9eb">The backup uses about 7.5 GB on this drive.</text>
-<text x="40" y="439">Without backup</text><text x="266" y="439">Free up to 7.5 GB. Deletion is permanent.</text>
-<g fill="#ffce78" font-size="17">
-<text x="40" y="474">Removes local chats and project links from the sidebar.</text>
-<text x="40" y="496">Deletes past chat work and outputs in Documents\Codex.</text>
-<text x="40" y="518">Deletes auth.json without backup. You may need to sign in again.</text>
 </g>
-<text x="40" y="544" fill="#65e8ac">Preview complete. No files changed.</text>
-<text x="40" y="580" fill="#65e5ff" xml:space="preserve">[R] Run preview again   [1] Full reset   [2] Restore backup   [Q] Quit</text>
+<g fill="#c6d9eb">
+<text x="40" y="329">Local backup</text><text x="290" y="329">Little space freed</text>
+<text x="858" y="329" text-anchor="end">~7.5 GB backup</text>
+</g>
+<text x="40" y="361">No backup</text><text x="290" y="361">Free up to 7.5 GB</text>
+<text x="858" y="361" text-anchor="end">Permanent</text>
+<g xml:space="preserve">
+<text x="40" y="407" fill="#ffce78">[-] Clear  Local chats, archives, work files and outputs</text>
+<text x="40" y="433" fill="#65e8ac">[+] Keep   Projects, settings, automations and DB structure</text>
+<text x="40" y="459" fill="#ffce78">[!] auth.json deleted on reset, never backed up. May sign out.</text>
+<text x="40" y="493" fill="#65e5ff">[R] Preview     [1] Full reset     [2] Restore     [Q] Quit</text>
+</g>
 </g></svg>

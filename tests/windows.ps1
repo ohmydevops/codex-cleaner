@@ -63,21 +63,22 @@ function Test-Menu([string[]]$Keys){
  $global:menuKeys=[Collections.Queue]::new($Keys)
  try{
   $result=(& $menu menu -Plain | Out-String)
-  if($global:menuKeys.Count -or $result -notmatch 'Run preview again' -or $result -notmatch 'Preview complete' -or $result -notmatch 'ESTIMATED SPACE FREED' -or
-     $result -notmatch '\[1\] Full reset' -or $result -notmatch '\[2\] Restore backup' -or
+  if($global:menuKeys.Count -or $result -notmatch '\[R\] Preview' -or $result -notmatch 'Local backup' -or $result -notmatch 'Projects, settings, automations' -or
+     $result -notmatch '\[1\] Full reset' -or $result -notmatch '\[2\] Restore' -or
      $result -match 'Selective cleanup|Toggle|Would remove|\[3\]'){throw 'Unexpected menu flow'}
   return $result
  }finally{$global:menuKeys=$null}
 }
 $result=Test-Menu @('q')
+if(($result.Trim() -split "\n").Count -gt 16 -or $result -notmatch '#[.#]{15}'){throw 'Expected compact visual preview'}
 if($result -match 'REVIEW CHANGES' -or $result -notmatch 'Pasted images \(Temp\)'){throw 'Expected automatic preview'}
 if(!(& $tool paths -Plain | Select-String -SimpleMatch 'codex-clipboard-<UUID>.png')){throw 'Missing Temp explanation'}
 $result=Test-Menu @('1','r','q')
-if($result -notmatch 'still open. Press R to preview' -or $result -match 'REVIEW CHANGES' -or ([regex]::Matches($result,'Preview complete')).Count -ne 2){throw 'Open Codex must only allow preview'}
+if($result -notmatch 'Press R to preview' -or $result -match 'REVIEW CHANGES' -or ([regex]::Matches($result,'FULL RESET PREVIEW')).Count -ne 2){throw 'Open Codex must only allow preview'}
 $global:busy=$false
 $result=Test-Menu @('3','','RESET','q')
 if($result -match 'REVIEW CHANGES|About 0 B' -or $result -notmatch 'Choose 1 to review first'){throw 'Unexpected action'}
-if($result -notmatch 'Almost no space freed' -or $result -notmatch 'The backup uses about' -or $result -notmatch 'Deletion is permanent'){throw 'Unclear backup estimate'}
+if($result -notmatch 'Little space freed' -or $result -notmatch 'Free up to' -or $result -notmatch 'Permanent'){throw 'Unclear backup estimate'}
 if(([regex]::Matches((Test-Menu @('r','q')),'FULL RESET PREVIEW')).Count -ne 2){throw 'Refresh failed'}
 if((Test-Menu @('1','q','q')) -notmatch 'REVIEW CHANGES(.|\n)*Cancelled'){throw 'Expected optional reset after preview'}
 if((Test-Menu @('1','n','','q')) -notmatch 'cannot undo(.|\n)*Cancelled'){throw 'Empty confirmation should cancel'}
@@ -128,7 +129,7 @@ if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
 $cfg="$root\.codex\config.toml"
 $auth="$root\.codex\auth.json"
 [IO.File]::WriteAllText($auth,'test-login')
-$db="$root\.codex\state_5.sqlite"
+$db="$root\.codex\session_index.jsonl"
 $personal="$root\.codex\skills\mine\SKILL.md"
 $work="$root\Documents\Codex\2025-08-14\new-chat\work\images\a.png"
 $output="$root\Documents\Codex\2025-08-14\new-chat\outputs\final.pdf"

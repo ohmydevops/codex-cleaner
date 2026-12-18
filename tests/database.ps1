@@ -16,7 +16,7 @@ function Get-Process {param($Name,$ErrorAction)}
 function Read-Host {param($Prompt)
  if($Prompt -match 'Back up .*\[Y/n\]'){return $script:backupChoice}
  if($Prompt -like '*Type COMPACT*'){return 'COMPACT'}
- if($Prompt -like '*Type RESET*'){return 'RESET'}
+ if($Prompt -like '*Type RESET*'){if($script:cancel){return 'cancel'};return 'RESET'}
  if($Prompt -like '*Backup number*'){return '1'}
  if($Prompt -like '*Type RESTORE*'){return 'RESTORE'}
  throw "Unexpected prompt $Prompt"
@@ -31,7 +31,7 @@ $marker=Join-Path $env:CODEX_HOME '.sqlite-maintenance.lock'
 [IO.File]::WriteAllText($marker,'')
 & $tool check -Plain
 [IO.File]::WriteAllBytes($file,[byte[]]@())
-$db=[CodexCleaner.WindowsSQLite]::new($file,$true)
+$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$true)
 try{
  if($db.Query('PRAGMA journal_mode=WAL') -ne 'wal'){throw 'Cannot prepare WAL fixture'}
  $null=$db.Query('CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER)')
@@ -45,11 +45,11 @@ function Assert-Blocked($Tool,$Mode,$Pattern){
 }
 Assert-Blocked $production 'database' '*Unexpected SQLite schema*'
 & $tool check -Plain
-foreach($name in '.sqlite-maintenance.lock.bak','sqlite\.sqlite-maintenance.lock','unexpected.sqlite','logs_2.sqlite-shm','logs_2.sqlite-journal','logs_2.sqlite-wal'){
+foreach($name in '.sqlite-maintenance.lock.bak','sqlite\.sqlite-maintenance.lock','unexpected.sqlite','logs_2.sqlite-journal'){
  $unknown=Join-Path $env:CODEX_HOME $name
  [IO.File]::WriteAllText($unknown,'')
  Assert-Blocked $tool 'check' '*Unknown database or SQLite sidecar*'
- if($name -eq 'logs_2.sqlite-wal'){Assert-Blocked $tool 'database' '*Unknown database or SQLite sidecar*'}
+
  [IO.File]::Delete($unknown)
 }
 [IO.File]::Delete($marker)
@@ -62,7 +62,7 @@ foreach($script:backupChoice in 'Y','N'){
  $log=& $tool database -Plain 6>&1 | Out-String
  if($log -notlike '*1 diagnostic rows*compacted and verified*'){throw $log}
  # Reopen normally to check the persisted journal mode. Immutable connections omit WAL handling.
- $db=[CodexCleaner.WindowsSQLite]::new($file,$true)
+ $db=[CodexCleaner.WindowsSQLiteV2]::new($file,$true)
  try{
   if($db.Query('PRAGMA journal_mode') -ne 'wal'){throw 'Changed journal mode'}
   if($db.Query('SELECT group_concat(id) FROM logs') -ne '2'){throw 'Unexpected surviving log rows'}
@@ -73,13 +73,111 @@ foreach($script:backupChoice in 'Y','N'){
 }
 if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Changed maintenance marker'}
 if(Get-ChildItem -LiteralPath $env:CODEX_HOME -Filter '*.tmp*' -Force){throw 'Staged copy remains'}
-# Round-trip an actual SQLite file when there is no live database left to inspect.
+# Round-trip a SQLite backup after clearing its rows.
 $script:backupChoice='Y'
 $before=(Get-FileHash -LiteralPath $file).Hash
 Start-Sleep -Seconds 1
 & $tool reset -Plain | Out-Null
-if((Test-Path -LiteralPath $file) -or !(Test-Path -LiteralPath $marker)){throw 'Wrong reset scope'}
+if(!(Test-Path -LiteralPath $file) -or !(Test-Path -LiteralPath $marker)){throw 'Wrong reset scope'}
+$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+try{if($db.Query('SELECT count(*) FROM logs') -ne '0'){throw 'Log data survived reset'}}finally{$db.Dispose()}
+$script:backupChoice='N'
 & $tool restore -Plain | Out-Null
 if((Get-FileHash -LiteralPath $file).Hash -ne $before){throw 'Restored SQLite file differs'}
 & $tool check -Plain
 'PASS Windows SQLite schema, sidecars, WAL, compaction, reset and restore without Node.js'
+# Reproduce an exit leaving a committed row only in WAL, with an expendable SHM index.
+$script:backupChoice='Y'
+$live=Join-Path $root 'live.sqlite'
+[IO.File]::Copy($file,$live)
+$db=[CodexCleaner.WindowsSQLiteV2]::new($live,$true)
+try{
+ $null=$db.Query('PRAGMA wal_autocheckpoint=0')
+ $null=$db.Query('INSERT INTO logs VALUES(3,123)')
+ foreach($suffix in '','-wal','-shm'){[IO.File]::Copy($live+$suffix,$file+$suffix,$true)}
+}finally{$db.Dispose()}
+$original=(Get-FileHash -LiteralPath $file).Hash
+$walBefore=(Get-FileHash -LiteralPath "$file-wal").Hash
+$orphan=Join-Path $env:CODEX_HOME 'goals_1.sqlite-shm'
+[IO.File]::WriteAllBytes($orphan,[byte[]]::new(32768))
+Assert-Blocked $tool check '*Orphan SQLite*'
+[IO.File]::Delete($orphan)
+$valid=[IO.File]::ReadAllBytes("$file-wal")
+$damaged=$valid.Clone()
+$damaged[32+16]=$damaged[32+16] -bxor 1
+[IO.File]::WriteAllBytes("$file-wal",$damaged)
+Assert-Blocked $tool check '*No valid WAL frames*'
+[IO.File]::WriteAllBytes("$file-wal",$valid)
+$held=[IO.File]::Open("$file-shm",'Open','Read','ReadWrite')
+try{Assert-Blocked $tool check '*Database busy*'}finally{$held.Dispose()}
+& $tool check -Plain
+$script:cancel=$true
+try{& $tool reset -Plain | Out-Null}finally{$script:cancel=$false}
+if((Get-FileHash -LiteralPath $file).Hash -ne $original -or (Get-FileHash -LiteralPath "$file-wal").Hash -ne $walBefore){throw 'Cancelled reset modified database or WAL'}
+Start-Sleep -Seconds 1
+& $tool reset -Plain | Out-Null
+if(!(Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath "$file-wal") -or (Test-Path -LiteralPath "$file-shm")){throw 'Wrong post-reset WAL state'}
+$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+try{if($db.Query('SELECT count(*) FROM logs') -ne '0'){throw 'Did not clear WAL-backed logs'}}finally{$db.Dispose()}
+$script:backupChoice='N'
+& $tool restore -Plain | Out-Null
+$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+try{if($db.Query('SELECT count(*) FROM logs WHERE id=3 AND ts=123') -ne '1'){throw 'Committed WAL data lost'}}finally{$db.Dispose()}
+# Valid leftover shared memory with a zero-byte WAL must also pass.
+[IO.File]::WriteAllBytes("$file-shm",[byte[]]::new(32768))
+[IO.File]::WriteAllBytes("$file-wal",[byte[]]::new(0))
+& $tool check -Plain
+& $tool reset -Plain | Out-Null
+if(!(Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath "$file-wal") -or (Test-Path -LiteralPath "$file-shm")){throw 'Empty WAL reset failed'}
+'PASS busy locks, cancel, empty WAL, committed WAL data, backup and recovery'
+# Known settings and project rows share stores with chat data. Use a small, pinned test schema.
+$desktop=Join-Path $env:CODEX_HOME 'sqlite\codex.db'
+$prefs=Join-Path $env:CODEX_HOME '.codex-global-state.json'
+$json='{"local-projects":{"p":{"name":"Design","rootPaths":["C:\\Projects"]}},"project-order":["p"],"project-appearances":{"p":"pink"},"thread-project-assignments":{"t":"p"},"electron-persisted-atom-state":{"prompt-history":["secret"],"theme":"dark"}}'
+foreach($p in $prefs,"$prefs.bak"){[IO.File]::WriteAllText($p,$json)}
+[IO.File]::WriteAllBytes($desktop,[byte[]]::new(0))
+$db=[CodexCleaner.WindowsSQLiteV2]::new($desktop,$true)
+try{
+ foreach($sql in @(
+  'PRAGMA user_version=34','PRAGMA journal_mode=WAL',
+  'CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, position INTEGER)',
+  'CREATE TABLE project_roots(project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,path TEXT)',
+  'CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)',
+  'CREATE TABLE automations(id TEXT PRIMARY KEY, project_id TEXT)',
+  'CREATE TABLE automation_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, automation_id TEXT REFERENCES automations(id))',
+  'CREATE TABLE codex_schema_migrations(version INTEGER)','CREATE TABLE threads(id TEXT PRIMARY KEY)',
+  'CREATE INDEX by_position ON projects(position)',
+  "INSERT INTO projects VALUES('p','Design',2)","INSERT INTO project_roots VALUES('p','C:\Projects')",
+  "INSERT INTO settings VALUES('prompt-history','secret'),('thread-project-assignments','secret'),('theme','dark'),('project-order','p')",
+  "INSERT INTO automations VALUES('a','p')","INSERT INTO automation_runs(automation_id) VALUES('a')",
+  'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('t')"
+ )){$null=$db.Query($sql)}
+ $metadata=$db.Query("SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql)) FROM (SELECT * FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name)")
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$fingerprint=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($metadata))).Replace('-','')}finally{$sha.Dispose()}
+}finally{$db.Dispose()}
+$fixture=[scriptblock]::Create($source.Replace('9fbd0885fce7017cf84d3c2fad3034105a2fefab1263dd8cf1be8590e2997270',$fingerprint))
+[IO.File]::WriteAllBytes("$desktop-shm",[byte[]]::new(32768))
+$script:backupChoice='N'
+$original=(Get-FileHash -LiteralPath $file).Hash
+[IO.File]::WriteAllText("$prefs.bak",'bad')
+Assert-Blocked $fixture reset '*0 of *state files updated*'
+if([IO.File]::ReadAllText($prefs) -ne $json){throw 'Partial JSON update'}
+[IO.File]::WriteAllText("$prefs.bak",$json)
+& $fixture reset -Plain | Out-Null
+& $fixture check -Plain
+foreach($p in $prefs,"$prefs.bak"){
+ $raw=[IO.File]::ReadAllText($p)
+ $obj=ConvertFrom-Json -InputObject $raw
+ if($raw -match 'secret|thread-project-assignments' -or $obj.'electron-persisted-atom-state'.theme -ne 'dark' -or
+  $obj.'local-projects'.p.name -ne 'Design' -or $obj.'project-order'[0] -ne 'p' -or $obj.'project-appearances'.p -ne 'pink'){throw 'Preferences reset incorrectly'}
+}
+$db=[CodexCleaner.WindowsSQLiteV2]::new($desktop,$false)
+try{
+ if($db.Query("SELECT count(*) FROM projects p JOIN project_roots r ON r.project_id=p.id JOIN automations a ON a.project_id=p.id WHERE p.name='Design' AND p.position=2 AND r.path='C:\Projects'") -ne '1' -or
+    $db.Query('SELECT version FROM codex_schema_migrations') -ne '34' -or
+    $db.Query("SELECT count(*) FROM settings WHERE value IN ('dark','p')") -ne '2' -or
+    $db.Query("SELECT count(*) FROM settings WHERE value='secret'") -ne '0' -or
+    $db.Query('SELECT count(*) FROM threads') -ne '0' -or $db.Query('SELECT count(*) FROM automation_runs') -ne '0'){throw 'Reset violated retention policy'}
+}finally{$db.Dispose()}
+'PASS retained project structure, settings, automations, migrations and cleared chat data'
