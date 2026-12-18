@@ -1,44 +1,30 @@
-# Codex Cleaner
+<h1 align="center">Codex Cleaner</h1>
 
-[راهنمای فارسی](README.fa.md)
+<p align="center">
+  See where Codex uses disk space and preview what a local reset would remove.
+</p>
 
-Preview a local Codex reset on Windows. See what it would delete and how much space you could free, even while Codex is running.
+<p align="center">
+  <a href="README.fa.md">فارسی</a> ·
+  <a href="docs/usage.md">User guide</a> ·
+  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux</a>
+</p>
 
-![Example terminal dashboard](docs/preview.svg)
+## Quick start on Windows
 
-### Run in Windows PowerShell
-
-Works with Windows PowerShell 5.1 and PowerShell 7. Uses the SQLite library included with Windows.
-
-> [!WARNING]
-> This command runs the latest [PowerShell script](codex-cleaner.ps1) from main. Review it first and save important files outside the chat folders.
+Review the [PowerShell script](codex-cleaner.ps1), then run the latest version from `main` in PowerShell 5.1 or 7.
 
 ```powershell
-$s = curl.exe -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.ps1 | Out-String
-if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
+$baseUrl = 'https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main'
+$script = curl.exe -fsSL "$baseUrl/codex-cleaner.ps1" | Out-String
+if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 ```
 
-### Preview, reset or restore
-
-The home screen shows your Codex Desktop and CLI versions, total usage, estimated savings and a breakdown by folder.
-
-| Key | Action |
-| --- | --- |
-| **1** | **Dry run** · Try the same prompts, including `RESET`, even with Codex open. No files change and no backup is created. |
-| **2** | **Full reset** · Close Codex and its CLI. Review the files, choose a backup and type `RESET` to apply the changes. |
-| **3** | **Restore** · Select a backup. Use **V** to review paths. `RESTORE` overwrites matching files without another backup. |
-| **4** | **My chats** · Browse local chats, archives, automations, projects and agent tasks. Press **S** to search, **V** to open a separate window for Persian and other languages, or **Enter** to go back. |
-| **Q** | Quit |
+Choose **1 · Dry run** to preview the reset. You can leave Codex open. No files change.
 
 > [!WARNING]
-> **Move projects you want to keep out of the chat folders before resetting.** A full reset targets only local Codex data. Files in these folders can include your projects.
-> A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.
-> A full reset deletes `auth.json` **without a backup**. You may need to sign in again. Restore skips old login files.
+> Before a **[full reset](docs/usage.md#full-reset)**, move important projects out of `work` and `outputs` under `Documents\Codex`. A reset removes local chats and files in those folders. It deletes `auth.json` without a backup.
 
-**Kept on reset** · Project names, paths, order and appearance, app preferences and database schemas.
+![Windows menu showing disk usage by folder and estimated space savings](docs/preview.svg)
 
-If local automations exist, the tool shows their count and up to three random examples. **K** or **Enter** keeps all automations and their linked chats. **D** removes them. Both choices clear run history.
-
-A local backup occupies space until you remove it. After a successful reset, check Codex and your scheduled tasks. If you no longer need the backup, delete only the dated folder shown at the end. **N** skips the backup and makes deletion permanent. `config.toml`, skills and cloud data stay intact.
-
-[Backup details and advanced commands](docs/usage.md)
+[Clean up old cache and logs](docs/usage.md#routine-cleanup) · [Back up and restore](docs/usage.md#backup-and-restore) · [Browse chats](docs/usage.md#my-chats)

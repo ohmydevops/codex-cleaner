@@ -1,27 +1,8 @@
-## Compatibility and recovery
+# Codex Cleaner user guide
 
-Close Codex and its CLI before changing files. On Windows the home screen shows a read-only storage estimate. Run `check` for full schema validation. Windows uses the system library `winsqlite3.dll` via C# embedded in the PowerShell script. PowerShell must allow `Add-Type`. No additional installation is needed. macOS/Linux use Python 3 with `sqlite3`. Restore checks the manifest and destination paths.
+[Quick start](../README.md) · [فارسی](usage.fa.md)
 
-On Windows, **1** runs a rehearsal (`simulate`) with the same backup choice and typed `RESET` confirmation as **2**. The rehearsal only estimates the work. It skips live database checks when Codex is running and never checkpoints a WAL, writes a backup or edits a file. Standalone `dry-run` lists individual targets, while `dry-run -Interactive` prints the storage summary.
-
-Close Codex and its CLI before **2** (real reset) or **3** (restore). The VS Code extension can also keep Codex running. If a process blocks either action, the Windows menu shows its PID and identifies the host app when possible. Close the listed apps or CLI sessions and press **R** to check again and resume the selected action with its usual confirmations. **Enter** returns to the menu and **Q** quits.
-
-**4** opens **My chats** while Codex is running or closed. Choose a section with **1–5**, use **N** and **P** to change pages, and **S** to search that section. An empty search clears the filter. **Enter** returns to the menu. Run `chats -Plain` to print the local list. The tool combines session filenames, indexed names, local SQLite metadata and automation definitions. Chats with identical or missing names show a short ID. In the classic Windows console, My chats temporarily uses Courier New and Windows ICU to display Persian names when available. Leaving the list restores the previous font. Search and `chats -Plain` use the original text. If your terminal shows boxes for Persian or other scripts, press **V** to open the full list in `Out-GridView`. Projects appear once when Codex links a legacy ID to a single current project. Linked or unavailable sources can leave gaps. Cloud-only chats are outside this list.
-
-The Windows home screen shows total usage and potential savings. The bars compare the reset categories. Total usage includes Codex home, browser data, desktop logs, local tools, runtimes, matching temporary images and eligible chat work and outputs. Existing backups are excluded. The estimate uses logical sizes and skips linked paths. Savings are an upper bound because some rows and the database structure remain. Keeping a backup on the same drive reduces the space freed.
-
-When local automations exist, reset shows their count and up to three random examples with linked chat names where available. **K** or **Enter** keeps all definitions, schedules, linked session files, matching chat records and work folders identified by the chat working directory. **D** removes all local schedules, including paused and standalone tasks, and resets their chats. Both choices clear run history. **Q** cancels. Keeping a task cannot recreate a chat lost in an earlier reset. Windows simulation asks the same question. At the Windows automation prompt, press **V** to view the same examples in a separate window. Close it to return to the choice. In the classic console, the Persian font stays active until you choose. Standalone Windows dry-run assumes Keep. The Bash preview shows the maximum removal scope.
-
-Restore checks paths and sizes before copying. A failure during restore can leave some files replaced. Keep the backup until recovery is complete.
-
-### Windows database handling
-
-- A `-wal` file may contain committed changes. The `-shm` file indexes those changes. Leave both in place. During verification the cleaner checks exclusive access, copies the main file and WAL to temporary storage and asks SQLite to rebuild the index. The menu preview skips the copy. A busy file, orphan, rollback journal or unknown schema stops changes.
-- After confirmation, SQLite checkpoints the original WAL. A requested backup then includes a standalone database. Even without backup you need working space for staging. The cleaner clears rows in copies, compacts them and checks schema, row counts, integrity and foreign keys before replacing any database.
-- Windows reset keeps project names, paths, order, appearance, preferences and migration history. It clears unprotected thread data, automation runs, logs and recognized history and draft keys. A future schema requires review.
-- Each file is replaced separately. An interruption can leave a partial reset. Keep a backup. This is not a secure erase.
-
-The Windows `database` command offers a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. Chat and project databases stay intact.
+[Run locally](#download-and-run-locally) · [Windows menu](#windows-menu) · [Full reset](#full-reset) · [Backup and restore](#backup-and-restore) · [Routine cleanup](#routine-cleanup) · [Compatibility](#compatibility)
 
 ## Download and run locally
 
@@ -32,17 +13,94 @@ git clone https://github.com/ohmydevops/codex-cleaner.git
 cd codex-cleaner
 ```
 
-**Windows** · Windows PowerShell 5.1 or PowerShell 7
+### Windows
+
+Use Windows PowerShell 5.1 or PowerShell 7.
 
 ```powershell
 .\codex-cleaner.ps1
 ```
 
-**macOS and Linux** · Bash 3.2+ and standard system utilities
+### macOS and Linux
+
+Use Bash 3.2 or later, standard system utilities and Python 3 with `sqlite3`. Open a terminal in the [extracted folder](#download-and-run-locally).
 
 ```bash
 bash codex-cleaner.sh
 ```
+
+The Bash menu opens with a preview. Choose **1** to review a real reset, **2** to restore a backup, **R** to refresh or **Q** to quit. For a preview only, run `bash codex-cleaner.sh dry-run`. A full reset on macOS and Linux may remove database files and project references.
+
+## Windows menu
+
+The dashboard shows your Codex Desktop and CLI versions, disk usage by category and estimated savings. You can leave Codex open to preview a reset or browse chats.
+
+| Key | Action | What happens |
+| --- | --- | --- |
+| **1** | Dry run | Rehearse a reset without changing files or creating a backup. |
+| **2** | [Full reset](#full-reset) | Review files and backup options. Type `RESET` to apply changes. |
+| **3** | [Restore](#backup-and-restore) | Select a backup and press **V** to review paths. `RESTORE` overwrites matching files. |
+| **4** | [My chats](#my-chats) | Browse and search local chats, archives, automations, projects and agent tasks. |
+| **Q** | Quit | Exit Codex Cleaner. |
+
+Close Codex and its CLI before **2** (real reset) or **3** (restore). The VS Code extension can also keep Codex running. If a process blocks either action, the Windows menu shows its PID and identifies the host app when possible. Close the listed apps or CLI sessions and press **R** to check again and resume the selected action with its usual confirmations. **Enter** returns to the menu and **Q** quits.
+
+### Dry run
+
+On Windows, **1** runs a rehearsal (`simulate`) with the same backup choice and typed `RESET` confirmation as **2**. The rehearsal only estimates the work. It skips live database checks when Codex is running and never checkpoints a WAL, writes a backup or edits a file. Standalone `dry-run` lists individual targets, while `dry-run -Interactive` prints the storage summary.
+
+### My chats
+
+**4** opens **My chats** while Codex is running or closed. Choose a section with **1–5**, use **N** and **P** to change pages, and **S** to search that section. An empty search clears the filter. **Enter** returns to the menu. Run `chats -Plain` to print the local list.
+
+The tool combines session filenames, indexed names, local SQLite metadata and automation definitions. Chats with identical or missing names show a short ID.
+
+In the classic Windows console, My chats temporarily uses Courier New and Windows ICU to display Persian names when available. Leaving the list restores the previous font. Search and `chats -Plain` use the original text. If your terminal shows boxes for Persian or other scripts, press **V** to open the full list in `Out-GridView`.
+
+Projects appear once when Codex links a legacy ID to a single current project. Linked or unavailable sources can leave gaps. Cloud-only chats are outside this list.
+
+### Storage estimates
+
+The bars compare the reset categories. Total usage includes Codex home, browser data, desktop logs, local tools, runtimes, matching temporary images and eligible chat work and outputs. Existing backups are excluded. The estimate uses logical sizes and skips linked paths. Savings are an upper bound because some rows and the database structure remain. Keeping a backup on the same drive reduces the space freed.
+
+## Full reset
+
+> [!WARNING]
+> Move projects and other important files out of chat folders first. A full reset deletes `auth.json` without a backup. You may need to sign in again.
+
+Close Codex and its CLI, review the file list and choose whether to back up your data. Type `RESET` to confirm.
+
+- **Reset includes files of all ages.** It removes recognized local session files, archives, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. Windows keeps project names, paths, order, appearance, app preferences and database schemas. It clears local drafts and history. The Bash edition may remove database files and project references. OS keychain credentials and remote data are outside scope.
+- **Full reset includes work files and final deliverables** inside `Documents/Codex/YYYY-MM-DD/<chat>/{work,outputs}`. Empty date folders can remain. It skips the chat containing the working directory or script. Git repositories, worktrees, skills, plugins, Codex image and attachment folders, installed tools and `config.toml` are excluded. Codex stays installed. Custom storage settings can block it.
+- **Sign-in** · Only a confirmed full reset removes the primary `auth.json`. Backup and restore always skip it. The tool leaves `auth.json.lock`, `auth.lock`, the installation ID (`installation_id`) and Windows sandbox capability IDs (`cap_sid`) in place and out of backups. Older backups are left unchanged and may still contain credentials. Filename filtering does not redact secrets in chats or other files.
+
+### Automations
+
+When local automations exist, reset shows their count and up to three random examples with linked chat names where available.
+
+- **K** or **Enter** keeps all definitions, schedules, linked session files, matching chat records and work folders identified by the chat working directory.
+- **D** removes all local schedules, including paused and standalone tasks, and resets their chats.
+- **Q** cancels.
+
+Both Keep and Delete clear run history. Keeping a task cannot recreate a chat lost in an earlier reset.
+
+Windows simulation asks the same question. At the Windows automation prompt, press **V** to view the same examples in a separate window. Close it to return to the choice. In the classic console, the Persian font stays active until you choose. Standalone Windows dry-run assumes Keep. The Bash preview shows the maximum removal scope.
+
+## Backup and restore
+
+Manual cleanup and reset offer a backup before confirmation. Enter accepts the default **yes**. Free space must cover the selected bytes, 64 KiB per file and the larger of 5% or 64 MiB. If space is unknown or insufficient, the operation stops. `N` skips backup and its space check. The tool cannot undo unbacked changes. Working space for copying restored files or compacting SQLite can still be required. Confirm with `DELETE` for routine cleanup or `RESET` for local reset. Keep the app, CLI and related processes closed. Unattended `auto` has no prompts or backup.
+
+Local backups in `~/.codex-cleaner-backups` are **unencrypted** and may contain private chats. Keep them private. New backups check file sizes and source metadata instead of hashing file contents. A same-size edit or corruption can go undetected. Older backups still use their original SHA-256 checks.
+
+The Windows app prints the backup folder after a successful operation. Numbered copies like `0.bin` map to original paths and byte counts in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep the entire folder together, including `manifest.sha256` for older backups. Check Codex and your scheduled tasks after a reset. When you no longer need the backup, delete only that dated folder.
+
+### Restore a backup
+
+**3** on Windows (**2** in Bash) lists backups. Review the overwrite count and press **V** for individual paths. **RESTORE overwrites matching files without creating another backup.** Unrelated files stay in place. Use the same account and storage layout. Only restore trusted backups.
+
+Restore checks paths and sizes before copying. A failure during restore can leave some files replaced. Keep the backup until recovery is complete.
+
+## Routine cleanup
 
 Routine cleanup remains available from the command line. It defaults to browser cache, code cache and desktop logs over 30 days old. Use `paths` to see storage locations, `scan` to see disk usage and `list` to review files. The temporary directory entry only covers Codex clipboard PNGs.
 
@@ -56,8 +114,6 @@ Routine cleanup remains available from the command line. It defaults to browser 
 
 Redirecting the default menu yields a plain report. The scripts respect `NO_COLOR`. File lists can contain private paths and chat identifiers. Redact them before sharing.
 
-## Routine cleanup
-
 | Data | Behavior |
 |---|---|
 | Codex browser data | Only individual Chromium cache entries matching a 16-digit hex key and suffix `_0` or `_1` in recognized Cache_Data, js or wasm directories. Cookies, indexes, site storage and login data are excluded. |
@@ -67,16 +123,18 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 
 **Scheduled use** · Preview with `list` first. The optional `auto` command permanently removes eligible cache entries and logs **without confirmation**. It requires at least 30 days and rejects the clipboard flag. Use your own scheduler with an absolute path, for example `powershell.exe -NoProfile -File "C:\Tools\codex-cleaner.ps1" auto -Days 60` or `/bin/bash "$HOME/tools/codex-cleaner.sh" auto --days 60`. No task is installed automatically.
 
-## Backup and local reset
+## Compatibility
 
-- Manual cleanup and reset offer a backup before confirmation. Enter accepts the default **yes**. Free space must cover the selected bytes, 64 KiB per file and the larger of 5% or 64 MiB. If space is unknown or insufficient, the operation stops. `N` skips backup and its space check. The tool cannot undo unbacked changes. Working space for copying restored files or compacting SQLite can still be required. Confirm with `DELETE` for routine cleanup or `RESET` for local reset. Keep the app, CLI and related processes closed. Unattended `auto` has no prompts or backup.
-- **Reset includes files of all ages.** It removes recognized local session files, archives, cache, logs, clipboard PNGs and recognized browser cache entries. Desktop and CLI can share these files. Windows preserves project definitions as described above. The Bash edition may remove database files and project references. OS keychain credentials and remote data are outside scope.
-- **Sign-in** · Only a confirmed full reset removes the primary `auth.json`. Backup and restore always skip it. The tool leaves `auth.json.lock`, `auth.lock`, the installation ID (`installation_id`) and Windows sandbox capability IDs (`cap_sid`) in place and out of backups. Older backups are left unchanged and may still contain credentials. Filename filtering does not redact secrets in chats or other files.
-- **Full reset includes work files and final deliverables** inside `Documents/Codex/YYYY-MM-DD/<chat>/{work,outputs}`. Empty date folders can remain. It skips the chat containing the working directory or script. Git repositories, worktrees, skills, plugins, Codex image and attachment folders, installed tools and `config.toml` are excluded. This is a local state reset, not an uninstall. Custom storage settings can block it.
-- Local backups in `~/.codex-cleaner-backups` are **unencrypted** and may contain private chats. Keep them private. New backups check file sizes and source metadata instead of hashing file contents. A same-size edit or corruption can go undetected. Older backups still use their original SHA-256 checks.
-- **3** on Windows (**2** in Bash) lists backups. Review the overwrite count and press **V** for individual paths. **RESTORE overwrites matching files without creating another backup.** Unrelated files stay in place. Use the same account and storage layout. Only restore trusted backups.
+Close Codex and its CLI before changing files. On Windows the home screen shows a read-only storage estimate. Run `check` for full schema validation. Windows uses the system library `winsqlite3.dll` via C# embedded in the PowerShell script. PowerShell must allow `Add-Type`. No additional installation is needed. macOS/Linux use Python 3 with `sqlite3`. Restore checks the manifest and destination paths.
 
-The Windows app prints the backup folder after a successful operation. Numbered copies like `0.bin` map to original paths and byte counts in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep the entire folder together, including `manifest.sha256` for older backups. Once you have checked Codex and no longer need recovery, you can delete just that dated folder.
+### Windows database handling
+
+- A `-wal` file may contain committed changes. The `-shm` file indexes those changes. Leave both in place. During verification the cleaner checks exclusive access, copies the main file and WAL to temporary storage and asks SQLite to rebuild the index. The menu preview skips the copy. A busy file, orphan, rollback journal or unknown schema stops changes.
+- After confirmation, SQLite checkpoints the original WAL. A requested backup then includes a standalone database. Even without backup you need working space for staging. The cleaner clears rows in copies, compacts them and checks schema, row counts, integrity and foreign keys before replacing any database.
+- Windows reset keeps project names, paths, order, appearance, preferences and migration history. It clears unprotected thread data, automation runs, logs and recognized history and draft keys. A future schema requires review.
+- Each file is replaced separately. An interruption can leave a partial reset. Keep a backup. Deleted data may still be recoverable.
+
+The Windows `database` command offers a backup and trims old diagnostic logs in a staged copy of `logs_2.sqlite`. Chat and project databases stay intact.
 
 ## Coverage and limits
 
