@@ -65,6 +65,11 @@ for mock_platform in "$(uname -s)"; do
  cfg="$CODEX_HOME/config.toml"; db="$CODEX_HOME/history.jsonl"
  auth="$CODEX_HOME/auth.json"
  echo test-login > "$auth"
+ protected=(auth.json.lock auth.lock cap_sid installation_id auth.json.bak)
+ for name in "${protected[@]}";do echo "protected-$name" > "$CODEX_HOME/$name";done
+ check_login_files(){
+  for name in "${protected[@]}";do [[ $(cat "$CODEX_HOME/$name") == "protected-$name" ]] || exit 16;done
+ }
  old="$HOME/Documents/Codex/2026-01-02/new-chat"
  mkdir -p "$old/work/repo/.git" "$old/outputs"
  echo output > "$old/outputs/final.pdf"
@@ -77,7 +82,8 @@ for mock_platform in "$(uname -s)"; do
  sleep 1
  bash "$script" reset <<< $'y\nRESET'
  [[ ! -e $auth ]]
- if grep -Fq 'auth.json' "$HOME"/.codex-cleaner-backups/*/manifest || grep -Fq 'test-login' "$HOME"/.codex-cleaner-backups/*/*.bin;then exit 15;fi
+ check_login_files
+ if grep -Eq 'auth\.json|auth\.lock|cap_sid|installation_id' "$HOME"/.codex-cleaner-backups/*/manifest || grep -Eq 'test-login|protected-' "$HOME"/.codex-cleaner-backups/*/*.bin;then exit 15;fi
  [[ ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
  [[ $(cat "$cfg") == saved ]]
  echo newconfig > "$cfg"
@@ -86,9 +92,11 @@ for mock_platform in "$(uname -s)"; do
  echo new-login > "$auth"
  bash "$script" restore <<< $'2\nN\nV\nRESTORE' | grep -F '[Replace]'
  [[ $(cat "$auth") == new-login ]]
+ check_login_files
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
  bash "$script" reset <<< $'N\nRESET'
  [[ ! -e $auth ]]
+ check_login_files
  [[ ! -e $old/work/a && -e $old/work/repo/app.js ]]
  echo "PASS: $mock_platform fixtures"
 done

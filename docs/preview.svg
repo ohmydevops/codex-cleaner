@@ -29,7 +29,7 @@
 <g xml:space="preserve">
 <text x="40" y="407" fill="#ffce78">[-] Clear  Local chats, archives, work files and outputs</text>
 <text x="40" y="433" fill="#65e8ac">[+] Keep   Projects, settings, automations and DB structure</text>
-<text x="40" y="459" fill="#ffce78">[!] auth.json deleted on reset, never backed up. May sign out.</text>
+<text x="40" y="459" fill="#ffce78">[!] Reset deletes auth.json without backup. You may sign out.</text>
 <text x="40" y="493" fill="#65e5ff">[R] Preview     [1] Full reset     [2] Restore     [Q] Quit</text>
 </g>
 </g></svg>

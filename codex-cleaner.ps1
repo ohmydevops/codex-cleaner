@@ -67,7 +67,7 @@ $defaultHome=Join-Path $env:USERPROFILE '.codex'
 $custom=($base -ne $defaultHome -or !!$env:CODEX_SQLITE_HOME)
 $config=Join-Path $base 'config.toml'
 if((Test-Path -LiteralPath $config) -and (!(Test-Physical $config) -or (Select-String -LiteralPath $config -Pattern '^\s*(sqlite_home|log_dir)\s*=' -Quiet))){$custom=$true}
-$rootFiles='^(\.codex-global-state\.json(\.bak)?|auth\.json|auth\.json\.lock|auth\.lock|cap_sid|installation_id|models_cache\.json|history\.jsonl|session_index\.jsonl(\.lock)?|transcription-history\.jsonl|realtime-voice-continuity\.json|version\.json|(\.codex-global-state|[a-z_]+_\d+)\.sqlite(-(wal|shm|journal))?)$'
+$rootFiles='^(\.codex-global-state\.json(\.bak)?|auth\.json|models_cache\.json|history\.jsonl|session_index\.jsonl(\.lock)?|transcription-history\.jsonl|realtime-voice-continuity\.json|version\.json|(\.codex-global-state|[a-z_]+_\d+)\.sqlite(-(wal|shm|journal))?)$'
 $chatRoot=Join-Path $env:USERPROFILE 'Documents\Codex'
 $activePaths=@($PWD.Path,$PSScriptRoot)
 function Test-ChatFile([string]$Path){
@@ -79,9 +79,13 @@ function Test-ChatFile([string]$Path){
  return $true
 }
 $groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','memories')
+# Only a confirmed full reset may remove the primary login file. Never back it up or restore it.
+$loginPath=Join-Path $base 'auth.json'
+$protectedFilePattern='^(cap_sid|installation_id|\.?(auth|credentials|oauth|tokens?|access_token|refresh_token|id_token|api_key)(\..+)?)$'
 function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
- if([IO.Path]::GetFileName($Path) -eq 'config.toml'){return $false}
- if([IO.Path]::GetFileName($Path) -eq 'auth.json' -and $Path -ne "$base\auth.json"){return $false}
+ $leaf=[IO.Path]::GetFileName($Path)
+ if($leaf -eq 'config.toml'){return $false}
+ if($leaf -match $protectedFilePattern -and !($Full -and $Path -eq $loginPath)){return $false}
  if(![IO.Path]::IsPathRooted($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path -or $Path.Substring(2).Contains(':') -or $Path -match '\\(\.git|worktrees|archived_worktrees)(\\|$)'){return $false}
  # Only the read-only planning pass shares parent checks between siblings.
  # Backup, removal and restore always walk the live path again.
@@ -638,7 +642,7 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  Write-Host "  Copying and verifying $($Items.Count) files in $dest"
  foreach($f in $Items){
   $p=$f.FullName
-  if([IO.Path]::GetFileName($p) -eq 'auth.json' -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
+  if($f.Name -match $protectedFilePattern -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
   $out=Join-Path $dest ("$($records.Count).bin")
   [IO.File]::Copy($p,$out,$false)
   $digest=Get-Digest $out
@@ -681,7 +685,7 @@ function Restore-Snapshot {
  foreach($file in $m.Files){
   $p=$file.Path
   $src=Join-Path $dir "$i.bin";$i++
-  if([IO.Path]::GetFileName($p) -eq 'auth.json'){Write-Host '  Skipping auth.json in older backup.';continue}
+  if([IO.Path]::GetFileName($p) -match $protectedFilePattern){continue}
   if(!(Test-Target $p $m.Reset) -or $known.ContainsKey($p) -or !(Test-Physical $src) -or (Get-Digest $src) -ne $file.Hash){throw "Invalid path or damaged backup: $p"}
   $sources[$p]=$src
   $known[$p]=$false
@@ -938,6 +942,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
   $checking=$Clipboard -and $Kind -eq 'home' -and ($dir -eq $rootPath -or $dir.Substring($rootPath.Length+1).Split('\')[0] -in 'sessions','archived_sessions','sqlite')
   try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{if($checking){$state.Incomplete=$true};if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
   foreach($f in $entries){
+   if(($reset -or $checking) -and $f -is [IO.FileInfo] -and $f.Name -match $protectedFilePattern -and ($checking -or $f.FullName -ne $loginPath)){continue}
    if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){continue}
    if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){
     if($checking -and ($dir -ne $rootPath -or $f.Name -match '^(sessions|archived_sessions|sqlite)$|\.(sqlite|json)')){$state.Incomplete=$true}
@@ -1080,7 +1085,7 @@ if($reset){
   Show-Line '             Clears chat history, archives and Documents\Codex work' Yellow
   Show-Line '             Includes outputs. Git repositories stay intact.' Yellow
  }
- if($hasAuth){Show-Line '  [!] auth.json deleted on reset, never backed up. May sign out.' Yellow}
+ if($hasAuth){Show-Line '  [!] Reset deletes auth.json without backup. You may sign out.' Yellow}
  if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
 
  if($dry){
@@ -1135,7 +1140,7 @@ if($Interactive -and $reset){Show-Line '  Checking files before reset...' Cyan}
 Assert-Plan
 $null=Assert-Profile '-' verify
 if($Mode -in 'clean','reset'){
- $backupItems=@($plan | Where-Object {$_.Name -ne 'auth.json'})
+ $backupItems=@($plan | Where-Object {$_.Name -notmatch $protectedFilePattern})
  $backup=$false
  if($backupItems.Count){
   Show-BackupInfo

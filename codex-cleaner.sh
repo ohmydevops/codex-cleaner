@@ -127,7 +127,7 @@ script_path=$0
 [[ $script_path == /* ]] || script_path="$PWD/$script_path"
 launch_dir=$(pwd -P) || die 'Cannot verify working directory.'
 script_dir=$(cd -P -- "${script_path%/*}" && pwd -P) || die 'Cannot verify script path.'
-root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json([.]lock)?|auth[.]lock|cap_sid|installation_id|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite(-(wal|shm|journal))?)$'
+root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite(-(wal|shm|journal))?)$'
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 log_re='^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+[.]log$'
 png_re='^codex-clipboard-[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}[.]png$'
@@ -140,10 +140,19 @@ custom_state(){
  fi
  return 1
 }
+# Also ignore protected records when reading backups from older versions.
+protected_file(){
+ local name=${1##*/} pattern='^(cap_sid|installation_id|[.]?(auth|credentials|oauth|tokens?|access_token|refresh_token|id_token|api_key)([.].+)?)$'
+ local restore_case=0 result=1
+ if ! shopt -q nocasematch;then shopt -s nocasematch;restore_case=1;fi
+ if [[ $name =~ $pattern ]];then result=0;fi
+ if ((restore_case));then shopt -u nocasematch;fi
+ return "$result"
+}
 allowed(){
  local f=$1 scope=$2 parent rel
  [[ ${f##*/} != config.toml ]] || return 1
- [[ ${f##*/} != [Aa][Uu][Tt][Hh].[Jj][Ss][Oo][Nn] || $f == "$base/auth.json" ]] || return 1
+ if protected_file "$f" && [[ $scope != 1 || $f != "$base/auth.json" ]];then return 1;fi
  [[ $f == /* && $f != *[[:cntrl:]]* && $f != *'/./'* && $f != *'//'* && $f != *'/.git/'* && $f != *'/worktrees/'* ]] || return 1
  physical "$f" || return 1
  parent=${f%/*}
@@ -272,7 +281,7 @@ snapshot(){
  ((${#paths[@]})) || return 0
  physical "$vault" || die 'Invalid backup path.'
  for f in "${paths[@]}";do
-  [[ $f != "$base/auth.json" ]] || die 'Cannot back up auth.json.'
+  protected_file "$f" && die 'Cannot back up protected files.'
   details=$(meta "$f") || die 'Cannot determine backup size.'
   ((total+=${details%% *}))
  done
@@ -317,7 +326,7 @@ restore_snapshot(){
   [[ $reset == 0 || $reset == 1 ]] || die 'Invalid backup.'
   while IFS=$'\t' read -r hash f; do
    src="$dir/$slot.bin"; ((slot++))
-   if [[ ${f##*/} == [Aa][Uu][Tt][Hh].[Jj][Ss][Oo][Nn] ]];then echo '  Skipping auth.json in older backup.';continue;fi
+   if protected_file "$f";then continue;fi
    allowed "$f" "$reset" && [[ $hash =~ ^[0-9a-f]{64}$ && -f $src ]] && physical "$src" && [[ $(digest "$src") == "$hash" ]] || die "Invalid path or damaged backup: $f"
    sources[i]=$src
    parent=${f%/*}
@@ -522,6 +531,7 @@ scan_references(){
   ' grep {} + || return 1
  done
  for f in "$base"/*.json "$base"/*.jsonl "$base"/.*.json "$base"/*.sqlite* "$base"/.*.sqlite* "$base"/*.db*; do
+  protected_file "$f" && continue
   [[ ! -L $f ]] || return 1
   [[ -f $f ]] || continue
   grep -ahEio 'codex-clipboard-[a-f0-9-]{36}[.]png' "$f" || [[ $? == 1 ]] || return 1

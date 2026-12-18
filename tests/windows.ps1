@@ -129,6 +129,15 @@ if(!(Test-Path $c) -or !(Test-Path $web)){throw 'Cleanup restore failed'}
 $cfg="$root\.codex\config.toml"
 $auth="$root\.codex\auth.json"
 [IO.File]::WriteAllText($auth,'test-login')
+$loginTime=[IO.File]::GetLastWriteTimeUtc($auth)
+$protected=@('auth.json.lock','auth.lock','cap_sid','installation_id','auth.json.bak')
+foreach($name in $protected){[IO.File]::WriteAllText("$root\.codex\$name","protected-$name")}
+function Assert-LoginFiles {
+ foreach($name in $protected){
+  if([IO.File]::ReadAllText("$root\.codex\$name") -cne "protected-$name"){throw "Changed $name"}
+ }
+ if([IO.File]::ReadAllText($nested) -cne 'protected-nested'){throw 'Changed nested login file'}
+}
 $db="$root\.codex\session_index.jsonl"
 $personal="$root\.codex\skills\mine\SKILL.md"
 $work="$root\Documents\Codex\2025-08-14\new-chat\work\images\a.png"
@@ -136,27 +145,36 @@ $output="$root\Documents\Codex\2025-08-14\new-chat\outputs\final.pdf"
 $repo="$root\Documents\Codex\2025-08-14\new-chat\work\repo"
 $other="$root\Documents\Codex\my-project\app.js"
 foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\file"){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
+$nested=Join-Path (Split-Path $output) 'Credentials.json'
+[IO.File]::WriteAllText($nested,'protected-nested')
+$preview=& $tool dry-run -Plain 6>&1 | Out-String
+if($preview -match 'auth\.json\.|auth\.lock|cap_sid|installation_id|credentials\.json' -or $preview -notmatch 'deletes auth\.json without backup'){throw 'Unexpected reset preview'}
+$global:answer='cancel'
+& $tool reset -Plain | Out-Null
+if([IO.File]::ReadAllText($auth) -cne 'test-login' -or [IO.File]::GetLastWriteTimeUtc($auth) -ne $loginTime){throw 'Preview or cancel changed the login file'}
 Start-Sleep -Seconds 1
 $global:answer='RESET'
 & $tool reset -Plain
+Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
 if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Reset changed maintenance marker'}
 $set=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
 $manifest=Join-Path $set.FullName 'manifest.json'
-if([IO.File]::ReadAllText($manifest).Contains('auth.json')){throw 'Login path in backup'}
+if([IO.File]::ReadAllText($manifest) -match 'auth\.json|auth\.lock|cap_sid|installation_id|credentials\.json'){throw 'Login path in backup'}
 foreach($copy in (Get-ChildItem $set.FullName -Filter '*.bin')){
- if([IO.File]::ReadAllText($copy.FullName) -eq 'test-login'){throw 'Login contents in backup'}
+ if([IO.File]::ReadAllText($copy.FullName) -match '^(test-login|protected-)'){throw 'Login contents in backup'}
 }
 if((Test-Path $work) -or (Test-Path $output) -or !(Test-Path "$repo\file")){throw 'Wrong chat cleanup scope'}
 if((Test-Path $chat) -or (Test-Path $db) -or !(Test-Path $cfg) -or !(Test-Path $personal) -or !(Test-Path $project) -or !(Test-Path $other)){throw 'Reset bounds failed'}
 if([IO.File]::ReadAllText($cfg) -ne 'saved'){throw 'Config changed in reset'}
 [IO.File]::WriteAllText($cfg,'new config')
 [IO.File]::WriteAllText($db,'new')
-# Emulate a previous release with a login record before the other files.
+# Legacy login records must be skipped without changing the slots of other files.
 $legacy=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest))
-$legacy.Files=@([pscustomobject]@{Path=$auth;Hash='omitted'})+@($legacy.Files)
-for($index=$legacy.Files.Count-1;$index -gt 0;$index--){
- [IO.File]::Move((Join-Path $set.FullName "$($index-1).bin"),(Join-Path $set.FullName "$index.bin"))
+$skipped=@(foreach($name in (@('auth.json')+$protected)){[pscustomobject]@{Path="$root\.codex\$name";Hash='omitted'}})
+$legacy.Files=$skipped+@($legacy.Files)
+for($index=$legacy.Files.Count-1;$index -ge $skipped.Count;$index--){
+ [IO.File]::Move((Join-Path $set.FullName "$($index-$skipped.Count).bin"),(Join-Path $set.FullName "$index.bin"))
 }
 [IO.File]::WriteAllText($manifest,(ConvertTo-Json -InputObject $legacy -Depth 5))
 $digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($manifest)))
@@ -165,6 +183,7 @@ $digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().Comput
 
 $global:answer='RESTORE'
 & $tool restore -Plain
+Assert-LoginFiles
 if([IO.File]::ReadAllText($auth) -ne 'new-login'){throw 'Restore replaced the login file'}
 if(!(Test-Path $work) -or !(Test-Path $output)){throw 'Missing restored chat files'}
 if([IO.File]::ReadAllText($cfg) -ne 'new config'){throw 'Config changed in restore'}
@@ -182,6 +201,7 @@ $before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count
 $global:backupChoice='N'
 $global:answer='RESET'
 if(!(& $mockTool reset -Plain | Select-String 'cannot undo')){throw 'Missing no-backup warning'}
+Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'No-backup reset kept the login file'}
 if($global:queries -or (Test-Path $chat) -or !(Test-Path $project) -or @(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count -ne $before){throw 'No-backup reset failed'}
 'PASS'

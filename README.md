@@ -26,7 +26,8 @@ The preview opens automatically. **R** refreshes it. **Q** quits without making 
 - **2 · Restore backup** — Choose a backup, review the destination paths with **V** and type `RESTORE` to confirm.
 
 > [!WARNING]
-> A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`. It deletes `auth.json` **without a backup**. You may need to sign in again.
+> A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.
+> A full reset deletes `auth.json` **without a backup**. You may need to sign in again. Restore skips old login files.
 
 **Kept on reset** · Project names, paths, order and appearance, app preferences, automation definitions and database schemas. An automation linked to a deleted chat may need a new target.
 
