@@ -63,7 +63,36 @@ function Test-Physical([string]$Path){
   return $true
  }catch{return $false}
 }
-function Test-Open {return [bool](Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'Codex','codex-desktop','codex-app','codex-app-server'})}
+function Get-CodexProcess {
+ Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'Codex','codex-desktop','codex-app','codex-app-server'}
+}
+function Test-Open {return [bool](Get-CodexProcess)}
+function Get-CodexSource($Process,[string]$ParentName){
+ $path=$null
+ try{$path=$Process.Path}catch{} # The executable can be inaccessible or already gone.
+ if($ParentName -in 'Code','Code - Insiders' -or $path -match '\\\.vscode(-insiders)?\\extensions\\openai\.chatgpt-[^\\]+\\'){return 'VS Code extension'}
+ if($ParentName -eq 'Cursor' -or $path -match '\\\.cursor\\extensions\\openai\.chatgpt-[^\\]+\\'){return 'Cursor extension'}
+ if($ParentName -eq 'ChatGPT'){return 'ChatGPT desktop'}
+ if($ParentName -in 'codex-desktop','codex-app' -or $Process.ProcessName -in 'codex-desktop','codex-app' -or $path -match '\\WindowsApps\\OpenAI\.Codex_'){return 'Codex desktop'}
+ if($ParentName -in 'pwsh','powershell','cmd','bash' -or $path -match '\\node_modules\\@openai\\codex[^\\]*\\'){return 'Codex CLI'}
+ return "$($Process.ProcessName).exe"
+}
+function Show-CodexProcesses($Processes){
+ # Parent metadata is optional. Only the original process check determines the lock.
+ $parents=@{}
+ try{
+  $filter=($Processes | ForEach-Object {"ProcessId = $($_.Id)"}) -join ' OR '
+  foreach($row in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId -Filter $filter -ErrorAction Stop)){
+   $parents[[int]$row.ProcessId]=(Get-Process -Id $row.ParentProcessId -ErrorAction SilentlyContinue).ProcessName
+  }
+ }catch{}
+ Show-Line '  Codex is still running:' Yellow
+ foreach($proc in $Processes){
+  $source=Get-CodexSource $proc $parents[$proc.Id]
+  Show-Line "    - $source (PID: $($proc.Id))" White
+ }
+ Show-Line '  Close the listed apps or CLI sessions, then retry.' Yellow
+}
 $base=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path $env:USERPROFILE '.codex'}
 $web=Join-Path $env:APPDATA 'Codex\web\Codex'
 $logs=Join-Path $env:LOCALAPPDATA 'Codex\Logs'
@@ -1360,7 +1389,7 @@ if($Mode -eq 'menu'){
  $entry=$MyInvocation.MyCommand.ScriptBlock
  $consoleState=Suspend-QuickEdit
  try{
-  while($true){
+  :mainMenu while($true){
    try{Clear-Host}catch{Write-Host ''}
    $previewOK=$false
    try{
@@ -1380,16 +1409,22 @@ if($Mode -eq 'menu'){
    }
    if($choice -notin '1','2','3' -or (!$previewOK -and $choice -ne '3')){continue}
    try{
-    if($choice -ne '1' -and (Test-Open)){
-     Show-Line '  Close Codex and its CLI first. Dry run is available.' Yellow
-    }else{
+    while($choice -ne '1'){
+     $blockers=@(Get-CodexProcess)
+     if(!$blockers.Count){break}
+     Show-CodexProcesses $blockers
+     Show-Line '  Dry run is available from the main menu.' Cyan
+     do{$reply=Read-Host '  [R] Retry   [Enter] Back   [Q] Quit'}while($null -ne $reply -and $reply -notin 'r','','q')
+     if($null -eq $reply -or $reply -eq 'q'){return}
+     if($reply -eq ''){continue mainMenu}
      try{Clear-Host}catch{}
-     # Rebuild the plan for each action. Simulations never switch into reset.
-     switch($choice){
-      '1' {& $entry -Mode simulate -Plain:$Plain -Interactive}
-      '2' {& $entry -Mode reset -Plain:$Plain -Interactive}
-      '3' {& $entry -Mode restore -Plain:$Plain -Interactive}
-     }
+    }
+    try{Clear-Host}catch{}
+    # Rebuild the plan for each action. Simulations never switch into reset.
+    switch($choice){
+     '1' {& $entry -Mode simulate -Plain:$Plain -Interactive}
+     '2' {& $entry -Mode reset -Plain:$Plain -Interactive}
+     '3' {& $entry -Mode restore -Plain:$Plain -Interactive}
     }
    }catch{Show-Line $_.Exception.Message Yellow}
    Show-Line $divider DarkGray
@@ -1442,7 +1477,8 @@ if($Mode -eq 'paths'){
  return
 }
 if($Mode -eq 'restore'){
- if(Test-Open){throw 'Close Codex first.'}
+ $blockers=@(Get-CodexProcess)
+ if($blockers.Count){Show-CodexProcesses $blockers;throw 'Close Codex first.'}
  Restore-Snapshot
  return
 }
@@ -1635,7 +1671,12 @@ Add-Tree (Join-Path $env:USERPROFILE '.cache\codex-runtimes') 'Runtimes'
 Add-Tree (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex') 'Local tools'
 }
 Add-Tree $env:TEMP 'Pasted images' clip
-$open=if($Mode -in 'dry-run','simulate'){$false}else{Test-Open}
+$blockers=@(if($Mode -notin 'dry-run','simulate'){Get-CodexProcess})
+$open=$blockers.Count -gt 0
+if($open -and $Mode -eq 'reset'){
+ Show-CodexProcesses $blockers
+ throw 'Close Codex first. No files removed.'
+}
 $sum=0L;$max=1L;$ready=0L
 foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$k]);$ready+=[long]$eligible[$k]}
 if($reset){
@@ -1723,7 +1764,6 @@ if($reset){
   return
  }
  if(!$plan.Count){return}
- if($open -and $Interactive){return}
  if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 }else{
 $rule='  '+('-'*64)
@@ -1750,7 +1790,10 @@ Show-Line '  No connection to ChatGPT or Codex Cloud.' DarkGray
 if($state.Blocked){Show-Line "  Kept $($state.Blocked) linked or unverified files." Yellow}
 if($state.Incomplete){Show-Line '  Reference check incomplete. All pasted images excluded.' Yellow}
 elseif($Clipboard){Show-Line '  Local name check only. Other image references may exist.' Yellow}
-if($open){Show-Line '  Codex appears open. Cleanup is locked.' Yellow}
+if($open){
+ if($Mode -in 'scan','list'){Show-Line '  Codex appears open. Cleanup is locked.' Yellow}
+ else{Show-CodexProcesses $blockers}
+}
 if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 if($Top){
  Show-Line '  Largest chat files  /  read only' Cyan

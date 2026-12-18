@@ -18,7 +18,21 @@ foreach($p in $a,$b,$c,$chat,$project,$fresh,$linked,$pair,$web){
  if($p -ne $fresh){$file=Get-Item -LiteralPath $p;$file.CreationTimeUtc=[datetime]::UtcNow.AddDays(-50);$file.LastWriteTimeUtc=$file.CreationTimeUtc}
 }
 Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
-function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'Unexpected process check'};if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
+function Get-Process {param($Name,$ErrorAction,$Id)
+ if($global:forbidProbe){throw 'Unexpected process check'}
+ if($Id -eq 101){return [pscustomobject]@{ProcessName='ChatGPT'}}
+ if($global:busy){
+  [pscustomobject]@{ProcessName='codex';Id=11;Path='C:\private\.vscode\extensions\openai.chatgpt-1\bin\codex.exe'}
+  [pscustomobject]@{ProcessName='codex';Id=12;Path='C:\private\OpenAI\Codex\bin\codex.exe'}
+  [pscustomobject]@{ProcessName='codex';Id=13;Path='C:\private\node_modules\@openai\codex\bin\codex.exe'}
+  [pscustomobject]@{ProcessName='other';Id=14}
+  if($global:closeAfterProbe){$global:busy=$false}
+ }
+}
+function Get-CimInstance {param($ClassName,$Property,$Filter,$ErrorAction)
+ if($global:denyMetadata){throw 'Unavailable'}
+ [pscustomobject]@{ProcessId=12;ParentProcessId=101}
+}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
  if($global:checkTaskDisplay -and $Prompt -like '*Automations*'){
@@ -183,8 +197,26 @@ if($examples -notmatch 'Local automations: 5' -or $examples -match 'secret-examp
 Remove-Item -LiteralPath $extraTasks
 Remove-Item -LiteralPath $archive,$index,$task
 
-$result=Test-Menu @('2','q')
-if($result -notmatch 'Close Codex and its CLI' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must block real reset'}
+$global:prompts=@()
+$result=Test-Menu @('2','r','','3','q')
+if($result -match 'REVIEW CHANGES|private|PID: 14' -or
+   ([regex]::Matches($result,'VS Code extension \(PID: 11\)')).Count -ne 3 -or
+   !$result.Contains('ChatGPT desktop (PID: 12)') -or !$result.Contains('Codex CLI (PID: 13)') -or
+   ($global:prompts -join '|') -notmatch 'Choose.*Retry.*Retry.*Choose.*Retry'){throw 'Missing blockers or incorrect retry navigation'}
+$global:denyMetadata=$true
+try{
+ $result=Test-Menu @('2','q')
+ if(!$result.Contains('codex.exe (PID: 12)') -or $result -match 'REVIEW CHANGES'){throw 'Missing metadata must not bypass lock'}
+}finally{$global:denyMetadata=$false}
+$global:closeAfterProbe=$true
+try{
+ $result=Test-Menu @('2','R','q','q')
+ if($result -notmatch 'REVIEW CHANGES' -or $result -notmatch 'Cancelled'){throw 'Retry should resume reset with confirmation'}
+ $global:busy=$true
+ $global:prompts=@()
+ $result=Test-Menu @('3','r','q')
+ if($result -match 'REVIEW CHANGES' -or ($global:prompts -join '|') -notmatch 'Retry.*Back   \[Q\] Quit$'){throw 'Retry should resume restore'}
+}finally{$global:busy=$true;$global:closeAfterProbe=$false}
 $global:prompts=@()
 $trial=Test-Menu @('1','','RESET','q')
 if($trial -match 'scheduled task'){throw 'Unexpected automation warning'}
