@@ -23,6 +23,9 @@ Use Windows PowerShell 5.1 or PowerShell 7.
 
 ### macOS and Linux
 
+> [!WARNING]
+> **Codex Cleaner for macOS and Linux is still experimental and isn't ready for production yet.** Use it with caution and back up important files before making changes. We expect a production-ready release soon.
+
 Use Bash 3.2 or later, standard system utilities and Python 3 with `sqlite3`. Open a terminal in the [extracted folder](#download-and-run-locally).
 
 ```bash

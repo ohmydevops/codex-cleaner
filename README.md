@@ -7,7 +7,7 @@
 <p align="center">
   <a href="README.fa.md">فارسی</a> ·
   <a href="docs/usage.md">User guide</a> ·
-  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux</a>
+  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux (Experimental)</a>
 </p>
 
 ## Quick start on Windows

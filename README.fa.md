@@ -7,7 +7,7 @@
 <p align="center" dir="rtl">
   <a href="README.md">English</a> ·
   <a href="docs/usage.fa.md">راهنمای کامل</a> ·
-  <a href="docs/usage.fa.md#مک-و-لینوکس">مک و لینوکس</a>
+  <a href="docs/usage.fa.md#مک-و-لینوکس">مک و لینوکس (آزمایشی)</a>
 </p>
 
 ## شروع سریع در ویندوز
