@@ -88,6 +88,7 @@ $result=Test-Menu @('2','q')
 if($result -notmatch 'Close Codex and its CLI' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must block real reset'}
 $global:prompts=@()
 $trial=Test-Menu @('1','','RESET','q')
+if($trial -match 'Checking files before reset|Real reset blocked' -or $trial -notmatch 'Close Codex and its CLI before a real reset'){throw 'Unexpected live file checks during rehearsal'}
 if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and verify' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
 if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false

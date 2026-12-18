@@ -1237,18 +1237,19 @@ if($Mode -eq 'list' -or !$plan.Count){return}
 }
 if($open){throw 'Close Codex first. No files removed.'}
 if($reset){Show-Line $divider DarkGray}
-if($Interactive -and $reset){Show-Line '  Checking files before reset...' Cyan}
-if($simulate){
- try{Assert-Plan}catch{Show-Line '  [!] Files changed or scan incomplete. Real reset would stop.' Yellow}
- if(Test-Open){Show-Line '  Close Codex and its CLI for a real reset. Database checks deferred.' Yellow}
- else{
+if($simulate -and (Test-Open)){
+ # Live files change during a preview. The real reset rebuilds and checks its own plan.
+ Show-Line '  Close Codex and its CLI before a real reset.' Yellow
+}elseif($simulate){
+  Show-Line '  Checking files before reset...' Cyan
   try{
+   Assert-Plan
    $null=Assert-Profile '-' simulate $true
    if($state.PendingWal){Show-Line '  Full WAL verification runs only during real reset.' Yellow}
   }
   catch{Show-Line "  [!] Real reset blocked. $($_.Exception.Message)" Yellow}
- }
 }else{
+ if($Interactive -and $reset){Show-Line '  Checking files before reset...' Cyan}
  Assert-Plan
  $null=Assert-Profile '-' verify
 }
