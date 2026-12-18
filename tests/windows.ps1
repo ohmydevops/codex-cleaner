@@ -21,6 +21,10 @@ Set-Content -LiteralPath $chat -Value $linked -Encoding UTF8
 function Get-Process {param($Name,$ErrorAction) if($global:forbidProbe){throw 'Unexpected process check'};if($global:busy){[pscustomobject]@{ProcessName='Codex'}}}
 $global:backupChoice=''
 function Read-Host {param($Prompt)
+ if($global:checkTaskDisplay -and $Prompt -like '*Automations*'){
+  if(!$global:taskDisplayOpen){throw 'Font restored before the automation choice'}
+  $global:taskPrompts++
+ }
  if($null -ne $global:menuKeys){$global:prompts+=@($Prompt);return $global:menuKeys.Dequeue()}
  if($Prompt -match 'Back up .*\[Y/n\]'){return $global:backupChoice}
  if($Prompt -like '*Backup number*'){return '1'}
@@ -140,6 +144,33 @@ foreach($label in 'Page 2 of 2','Chats (13)','Renamed chat','Archived (1)','Exam
 if($persian -notin $global:windowRows.Name -or ($global:windowRows.Name -join ' ') -match 'secret-example'){throw 'Window lost Unicode or exposed private data'}
 if($list -match 'secret-example|Type RESET|Example 1\r?\n' -or ($list -split 'CODEX CLEANER').Length -ne 3 -or (Get-FileHash $index).Hash -ne $hash){throw 'Catalog exposed content, changed files or failed to return'}
 if((Test-Menu @('4','q')) -notmatch 'MY CHATS'){throw 'Cannot quit catalog'}
+# Simulate a console font change without touching the actual test runner's font.
+& {
+ $savedTask=[IO.File]::ReadAllBytes($task)
+ $global:checkTaskDisplay=$true
+ $global:taskDisplayOpen=$false
+ $global:taskPrompts=0
+ try{
+  [IO.File]::WriteAllLines($task,@(('name = "'+$persian+' CLI"'),'target_thread_id = "11111111-2222-3333-4444-000000000005"','prompt = "secret-example"'))
+  $fakeDisplay=@'
+function New-CatalogDisplay($Names){
+ if($persian -notin $Names){throw 'Missing Persian title'}
+ $global:taskDisplayOpen=$true
+ $display=[pscustomobject]@{Enabled=$false}
+ $display | Add-Member -MemberType ScriptMethod -Name Dispose -Value {$global:taskDisplayOpen=$false}
+ return $display
+}
+'@
+  $menu=[scriptblock]::Create(($menu.ToString() -replace '(?s)function New-CatalogDisplay.*?(?=function Format-CatalogText)',($fakeDisplay+[Environment]::NewLine)))
+  $review=Test-Menu @('1','v','q','q')
+  if($global:taskDisplayOpen -or $global:taskPrompts -ne 2){throw 'Incorrect display lifetime'}
+  if(!$review.Contains("Chat: $persian") -or $review -notmatch 'Cancelled' -or $review -match 'secret-example'){throw 'Incorrect automation review'}
+  if($global:windowRows.Count -ne 1 -or $global:windowRows[0].Automation -cne "$persian CLI" -or $global:windowRows[0].Chat -cne $persian){throw 'Wrong task window text'}
+ }finally{
+  $global:checkTaskDisplay=$false
+  [IO.File]::WriteAllBytes($task,$savedTask)
+ }
+}
 $extraTasks=foreach($n in 2..5){
  $path=Join-Path $env:CODEX_HOME "automations\sample$n\automation.toml"
  $null=New-Item -ItemType File -Path $path -Force

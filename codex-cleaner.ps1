@@ -947,7 +947,7 @@ function Read-ResetMetadata($Db,[string]$Name){
   foreach($row in (ConvertFrom-Json -InputObject $rows)){$chatInfo[$row.id]=$row}
  }
 }
-function Show-ResetTasks {
+function Get-ResetTaskExamples {
  $names=@{}
  if($linked.Count -and [IO.File]::Exists($sessionIndex) -and (Test-Physical $sessionIndex)){
   foreach($line in [IO.File]::ReadLines($sessionIndex)){
@@ -956,26 +956,32 @@ function Show-ResetTasks {
    }catch{continue}
   }
  }
+ foreach($task in ($tasks.Values | Get-Random -Count 3)){
+  $name=if($task.name){$task.name}else{$task.id}
+  $id=[string]$task.target_thread_id
+  $title=''
+  if($id){
+   $title=$chatInfo[$id].name
+   if(!$title){$title=$names[$id]}
+   if(!$title){$title='ID '+$id.Substring(0,[Math]::Min(8,$id.Length))}
+  }
+  [pscustomobject]@{Automation=(Get-DisplayName $name);Chat=(Get-DisplayName $title)}
+ }
+}
+function Show-ResetTasks($Examples,$Display){
  Show-Line "  Local automations: $($tasks.Count)" Cyan
- $display=$null
- try{
-  if(!$Plain -and ![Console]::IsOutputRedirected -and !$env:WT_SESSION -and $Host.Name -eq 'ConsoleHost'){
-   try{Initialize-CatalogDisplay
-    if('CodexCleaner.CatalogDisplay' -as [type]){$display=[CodexCleaner.CatalogDisplay]::new()}
-   }catch{}
-  }
-  foreach($task in ($tasks.Values | Get-Random -Count 3)){
-   $name=if($task.name){$task.name}else{$task.id}
-   Show-Line "    - $(Format-CatalogText (Get-DisplayName $name) $display)" White
-   $id=[string]$task.target_thread_id
-   if($id){
-    $title=$chatInfo[$id].name
-    if(!$title){$title=$names[$id]}
-    if(!$title){$title='ID '+$id.Substring(0,[Math]::Min(8,$id.Length))}
-    Show-Line "      Chat: $(Format-CatalogText (Get-DisplayName $title) $display)"
-   }
-  }
- }finally{if($display){$display.Dispose()}}
+ foreach($example in $Examples){
+  Show-Line "    - $(Format-CatalogText $example.Automation $Display)" White
+  if($example.Chat){Show-Line "      Chat: $(Format-CatalogText $example.Chat $Display)"}
+ }
+}
+function Read-TaskChoice($Examples){
+ while($true){
+  $answer=Read-Host '  Automations [K/d]    [Q] Cancel'
+  if($answer -ne 'v'){return $answer}
+  try{$Examples | Out-GridView -Title 'Codex Cleaner  /  Automations and linked chats' -Wait | Out-Null}
+  catch{Write-Warning 'Separate window unavailable. Press Q to cancel.'}
+ }
 }
 function Protect-TaskFiles {
  $folders=@{}
@@ -1217,6 +1223,14 @@ namespace CodexCleaner {
  Add-Type -TypeDefinition ($code.Replace('ICU_DLL',$icu))
 }
 
+function New-CatalogDisplay($Names){
+ if($Plain -or [Console]::IsOutputRedirected -or $env:WT_SESSION -or $Host.Name -ne 'ConsoleHost'){return}
+ if(!($Names -match '[\u0600-\u06ff]')){return}
+ try{
+  Initialize-CatalogDisplay
+  if('CodexCleaner.CatalogDisplay' -as [type]){return [CodexCleaner.CatalogDisplay]::new()}
+ }catch{} # The separate window still supports Unicode without ICU.
+}
 function Format-CatalogText([string]$Text,$Display){
  if(!$Display.Enabled -or $Text -notmatch '[\u0600-\u06ff]'){return $Text}
  # Keep dates, pinned markers, short IDs and automation status outside the RTL title.
@@ -1251,19 +1265,8 @@ function Show-LocalCatalog($Navigation=$null) {
   if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
   return
  }
- $display=$null
+ $display=New-CatalogDisplay $(foreach($key in $sections){$catalog.Items[$key]})
  try{
-  if(!$Plain -and ![Console]::IsOutputRedirected -and !$env:WT_SESSION -and $Host.Name -eq 'ConsoleHost'){
-   foreach($key in $sections){
-    if($catalog.Items[$key] -match '[\u0600-\u06ff]'){
-     try{
-      Initialize-CatalogDisplay
-      if('CodexCleaner.CatalogDisplay' -as [type]){$display=[CodexCleaner.CatalogDisplay]::new()}
-     }catch{} # Windows versions without ICU can still use the separate window.
-     break
-    }
-   }
-  }
   Show-CatalogPages $catalog $Navigation $display
  }finally{if($display){$display.Dispose()}}
 }
@@ -1660,14 +1663,20 @@ if($reset){
   }
   if($tasks.Count){
    if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
-   Show-ResetTasks
-   if(!$dry){
-    Show-Line '  [K] Keep all automations and their linked chats' White
-    Show-Line '  [D] Delete all automations and their linked chats' Yellow
-    $choice=Read-Host '  Automations [K/d]    [Q] Cancel'
-    if($choice -notin '','k','d'){Show-Line '  Cancelled.';return}
-    $deleteTasks=$choice -eq 'd'
-   }
+   $examples=@(Get-ResetTaskExamples)
+   $display=New-CatalogDisplay (@($examples.Automation)+@($examples.Chat))
+   # Conhost repaints existing text when the font changes. Keep it until the choice is made.
+   try{
+    Show-ResetTasks $examples $display
+    if(!$dry){
+     Show-Line '  [K] Keep all automations and their linked chats' White
+     Show-Line '  [D] Delete all automations and their linked chats' Yellow
+     Show-Line '  [V] View these names in a separate window' Cyan
+     $choice=Read-TaskChoice $examples
+     if($choice -notin '','k','d'){Show-Line '  Cancelled.';return}
+     $deleteTasks=$choice -eq 'd'
+    }
+   }finally{if($display){$display.Dispose()}}
    if($deleteTasks){$linked.Clear()}else{Protect-TaskFiles}
   }
  }
