@@ -74,7 +74,17 @@ function Test-Menu([string[]]$Keys){
   return $result
  }finally{$global:menuKeys=$null}
 }
-$result=Test-Menu @('q')
+# Reading CLI metadata must never run a PATH launcher, even in a preview.
+$manifestPath=Join-Path $root 'node_modules\@openai\codex\package.json'
+$null=New-Item -ItemType File -Path $manifestPath -Force
+[IO.File]::WriteAllText($manifestPath,'{"name":"@openai/codex","version":"0.123.4"}')
+[IO.File]::WriteAllText("$root\codex.ps1",'throw "Do not execute the CLI"')
+$oldPath=$env:PATH
+try{
+ $env:PATH="$root;$oldPath"
+ $result=Test-Menu @('q')
+ if($result -notmatch 'Codex Desktop .*CLI 0\.123\.4'){throw 'Missing CLI version'}
+}finally{$env:PATH=$oldPath}
 if(($result.Trim() -split "\n").Count -gt 13 -or ([regex]::Matches($result,'-{66}')).Count -ne 4 -or ([regex]::Matches($result,'[#.]{16}')).Count -lt 3){throw 'Missing storage breakdown'}
 foreach($label in 'sessions, archived_sessions','Pasted images (Temp)','Cache and logs'){
  if(!$result.Contains($label)){throw "Missing $label on home screen"}
@@ -99,16 +109,20 @@ $rows=foreach($i in 1..13){
  ConvertTo-Json -Compress -InputObject @{id=$id;thread_name="Example $i";updated_at='2026-01-03T03:04:05Z'}
 }
 $rows+=$rows[0].Replace('Example 1','Renamed chat')
+$persian=-join [char[]](0x686,0x62a)
+$rows[4]=$rows[4].Replace('Example 5',$persian)
 [IO.File]::WriteAllLines($index,[string[]]$rows)
 $archive=Join-Path $env:CODEX_HOME 'archived_sessions\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-000000000002.jsonl.zst'
 $task=Join-Path $env:CODEX_HOME 'automations\test\automation.toml'
 $null=New-Item -ItemType File -Path $archive,$task -Force
 [IO.File]::WriteAllLines($task,@('name = "Check access"','prompt = "secret-example"','status = "ACTIVE"','rrule = "FREQ=HOURLY"'))
 $hash=(Get-FileHash $index).Hash
-$list=Test-Menu @('4','n','p','s','renamed','2','3','4','5','','q')
+function Out-GridView {param([string]$Title,[switch]$Wait) $global:windowRows=@($input)}
+$list=Test-Menu @('4','v','n','p','s','renamed','2','3','4','5','','q')
 foreach($label in 'Page 2 of 2','Chats (13)','Renamed chat','Archived (1)','Example 2','Check access','hourly','Projects (0)','Agent tasks (0)'){
  if(!$list.Contains($label)){throw "Catalog missing $label"}
 }
+if($persian -notin $global:windowRows.Name -or ($global:windowRows.Name -join ' ') -match 'secret-example'){throw 'Window lost Unicode or exposed private data'}
 if($list -match 'secret-example|Type RESET|Example 1\r?\n' -or ($list -split 'CODEX CLEANER').Length -ne 3 -or (Get-FileHash $index).Hash -ne $hash){throw 'Catalog exposed content, changed files or failed to return'}
 if((Test-Menu @('4','q')) -notmatch 'MY CHATS'){throw 'Cannot quit catalog'}
 Remove-Item -LiteralPath $archive,$index,$task

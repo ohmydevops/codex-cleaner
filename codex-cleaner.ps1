@@ -824,6 +824,24 @@ function Show-ResetSimulation {
 }
 
 
+function Get-CliLabel {
+ # Inspect the command PowerShell resolves, without running any launcher from PATH.
+ try{
+  $cmd=Get-Command codex -CommandType ExternalScript,Application -ErrorAction Stop | Select-Object -First 1
+  $version=$null
+  if($cmd.Name -in 'codex.ps1','codex.cmd','codex'){
+   $manifest=Join-Path (Split-Path -LiteralPath $cmd.Source) 'node_modules\@openai\codex\package.json'
+   $info=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest))
+   if($info.name -ceq '@openai/codex'){$version=$info.version}
+  }elseif($cmd.Name -eq 'codex.exe'){
+   $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($cmd.Source).ProductVersion
+  }
+  if($version -match '^\d+\.\d+\.\d+(\.\d+)?([-+][a-z0-9.-]+)?$'){return "CLI $version"}
+  return 'CLI unknown'
+ }catch [System.Management.Automation.CommandNotFoundException]{return 'CLI not found'}
+ catch{return 'CLI unknown'}
+}
+
 function Get-DesktopLabel {
  # The Appx module is unavailable in some PowerShell 7 hosts.
  try{
@@ -959,10 +977,14 @@ function Get-LocalCatalog {
  $stateFile=Join-Path $dbRoot 'state_5.sqlite'
  # In Codex, title may contain the first prompt. Only request the explicit name.
  try{
-  $sql="SELECT json_group_array(json_object('id',id,'name',name,'date',datetime(updated_at,'unixepoch','localtime'),'archived',archived,'agent',source LIKE '%subagent%','pinned',is_pinned)) FROM threads"
+  $sql="SELECT json_group_array(json_object('id',id,'name',name,'date',updated_at,'archived',archived,'agent',source LIKE '%subagent%','pinned',is_pinned)) FROM threads"
   foreach($row in (Read-CatalogRows $stateFile $sql)){
    if(!$row.id){continue}
    if(!$row.name){$row.name=$threads[$row.id].name}
+   # Some Windows SQLite builds return NULL for datetime(...,'localtime').
+   if($null -ne $row.date){
+    $row.date=[DateTimeOffset]::FromUnixTimeSeconds([long]$row.date).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+   }else{$row.date=$threads[$row.id].date}
    $threads[$row.id]=$row
   }
  }catch{$partial=$true}
@@ -976,8 +998,20 @@ function Get-LocalCatalog {
   try{
    if(!(Test-Physical $prefs)){throw 'Linked settings'}
    $data=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($prefs))
+   # Desktop may keep both a legacy project ID and its newer SQLite ID.
+   # Only merge an explicit, unambiguous mapping to a project in this catalog.
+   $aliases=@{}
+   foreach($hostMap in $data.'app-server-project-id-by-legacy-project-id-by-host'.PSObject.Properties){
+    foreach($link in $hostMap.Value.PSObject.Properties){
+     if($projects.ContainsKey([string]$link.Value)){
+      $aliases[$link.Name]=@($aliases[$link.Name])+@($link.Value)
+     }
+    }
+   }
    foreach($entry in $data.'local-projects'.PSObject.Properties){
-    if($entry.Value.name){$projects[$entry.Name]=$entry.Value.name}
+    if(!$entry.Value.name -or $projects.ContainsKey($entry.Name)){continue}
+    if(@($aliases[$entry.Name] | Where-Object {$_} | Sort-Object -Unique).Count -eq 1){continue}
+    $projects[$entry.Name]=$entry.Value.name
    }
   }catch{$partial=$true}
  }
@@ -992,11 +1026,18 @@ function Get-LocalCatalog {
  }catch{$partial=$true}
 
  $groups=[ordered]@{Chats=@();Archived=@();Automations=@();Projects=@();'Agent tasks'=@()}
+ $counts=@{}
+ foreach($row in $threads.Values){
+  $label=Get-DisplayName $row.name
+  if($label){$counts[$label]++}
+ }
  foreach($id in ($threads.Keys | Sort-Object {$threads[$_].date}, {$_} -Descending)){
   $row=$threads[$id]
   $section=if($row.agent){'Agent tasks'}elseif($row.archived){'Archived'}else{'Chats'}
   $name=Get-DisplayName $row.name
-  if(!$name){$name='Untitled '+($id -replace '^.*(.{8})$','$1')}
+  $short=$id -replace '^.*(.{8})$','$1'
+  if(!$name){$name="Untitled $short"}
+  elseif($counts[$name] -gt 1){$name+="  [$short]"}
   if($row.pinned){$name='[Pinned] '+$name}
   if($row.agent -and $row.archived){$name='[Archived] '+$name}
   $groups[$section]+=('{0,-10}  {1}' -f ($row.date -split ' ')[0],$name)
@@ -1007,8 +1048,28 @@ function Get-LocalCatalog {
   $target=if($task.target_thread_id){'linked chat'}else{'no linked chat'}
   $groups.Automations+=Get-DisplayName "$($task.name)  [$($task.status) / $frequency / $target]"
  }
- $groups.Projects=@($projects.Values | ForEach-Object {Get-DisplayName $_} | Sort-Object)
+ $duplicateNames=@{}
+ foreach($label in $projects.Values){$duplicateNames[$label]++}
+ $groups.Projects=@(foreach($id in $projects.Keys){
+  $label=Get-DisplayName $projects[$id]
+  if($duplicateNames[$projects[$id]] -gt 1){$label+="  [$($id -replace '^.*(.{8})$','$1')]"}
+  $label
+ })
+ $groups.Projects=@($groups.Projects | Sort-Object)
  return @{Items=$groups;Partial=$partial}
+}
+function Show-NamesWindow($Groups){
+ # Legacy console fonts may lack Persian glyphs. Use Windows text rendering on request.
+ $rows=foreach($section in $Groups.Keys){
+  foreach($text in $Groups[$section]){
+   $date='';$name=$text
+   if($section -in 'Chats','Archived','Agent tasks' -and $text -match '^(\d{4}-\d\d-\d\d)  (.*)$'){
+    $date=$Matches[1];$name=$Matches[2]
+   }
+   [pscustomobject]@{Section=$section;Updated=$date;Name=$name}
+  }
+ }
+ $rows | Out-GridView -Title 'Codex Cleaner  /  My chats  /  Local only' -Wait
 }
 function Show-LocalCatalog($Navigation=$null) {
  if($Navigation){Show-Line '  Reading local names...' Cyan}
@@ -1043,7 +1104,13 @@ function Show-LocalCatalog($Navigation=$null) {
   }
   if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
   Show-Line $divider DarkGray
+  Show-Line '  [V] Open window for Persian and other languages' Cyan
   $answer=Read-Host '  [N] Next   [P] Prev   [S] Search   [Enter] Back   [Q] Quit'
+  if($answer -eq 'v'){
+   try{Show-NamesWindow $groups}
+   catch{$null=Read-Host '  Window unavailable. Press Enter to return'}
+   continue
+  }
   if(!$answer){return}
   if($answer -eq 'q'){$navigation.Quit=$true;return}
   if($answer -match '^[1-5]$'){$tab=[int]$answer-1;$page=0;$filter=''}
@@ -1351,7 +1418,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
 }
 if($reset){
  $Clipboard=$false
- if($summary){Show-Line ('  {0,-30}{1,36}' -f 'CODEX CLEANER',(Get-DesktopLabel)) Cyan}
+ if($summary){
+  $versions="$(Get-DesktopLabel)   |   $(Get-CliLabel)"
+  Show-Line ('  {0,-15}{1,51}' -f 'CODEX CLEANER',$versions) Cyan
+ }
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write('  Scanning local files...')}
  if($summary){
   foreach($folder in "$env:USERPROFILE\.cache\codex-runtimes","$env:LOCALAPPDATA\OpenAI\Codex"){

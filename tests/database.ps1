@@ -211,14 +211,17 @@ try{
  $null=$db.Query('CREATE TABLE threads(id TEXT, name TEXT, title TEXT, updated_at INTEGER, archived INTEGER, source TEXT, is_pinned INTEGER)')
  $null=$db.Query("INSERT INTO threads VALUES('t','Local name','private-message',123,0,'vscode',1),('s',NULL,'private-message',123,0,'subagent',0)")
  $null=$db.Query('CREATE TABLE projects(id TEXT, name TEXT)')
- $null=$db.Query("INSERT INTO projects VALUES('p','Design')")
+ $null=$db.Query("INSERT INTO projects VALUES('p','Design'),('other','Design')")
+ [IO.File]::WriteAllText($prefs,'{"local-projects":{"old":{"name":"Old design"}},"app-server-project-id-by-legacy-project-id-by-host":{"local":{"old":"p"}}}')
+ $null=$db.Query("INSERT INTO threads VALUES('a1','Guardian review','private-message',1800000000,0,'subagent',0),('a2','Guardian review','private-message',1800000100,0,'subagent',0)")
  function Get-LiveWalHash {
   $stream=[IO.File]::Open("$state-wal",'Open','Read','ReadWrite')
   try{(Get-FileHash -InputStream $stream).Hash}finally{$stream.Dispose()}
  }
  $hash=Get-LiveWalHash
  $list=& $fixture chats -Plain | Out-String
- if($list -notmatch '\[Pinned\] Local name' -or $list -notmatch 'Agent tasks \(1\)' -or $list -notmatch 'Projects \(1\)' -or $list -notmatch 'Design' -or $list -match 'private-message|private-example'){throw 'Incorrect local names'}
+ if($list -notmatch '\[Pinned\] Local name' -or $list -notmatch 'Agent tasks \(3\)' -or $list -notmatch 'Projects \(2\)' -or $list -notmatch 'Design  \[other\]' -or $list -match 'Old design' -or $list -match 'private-message|private-example'){throw 'Incorrect local names'}
+ if($list -notmatch '2027-\d\d-\d\d  Guardian review  \[a1\]' -or $list -notmatch 'Guardian review  \[a2\]'){throw 'Ambiguous task names or missing dates'}
  if((Get-LiveWalHash) -ne $hash){throw 'Catalog modified WAL'}
 }finally{$db.Dispose()}
 'PASS live read-only catalog, projects and title privacy'

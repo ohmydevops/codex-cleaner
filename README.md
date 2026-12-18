@@ -20,14 +20,14 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 
 ### Preview, reset or restore
 
-The home screen shows your Codex Desktop version, total usage, estimated savings and a breakdown by folder.
+The home screen shows your Codex Desktop and CLI versions, total usage, estimated savings and a breakdown by folder.
 
 | Key | Action |
 | --- | --- |
 | **1** | **Dry run** · Try the same prompts, including `RESET`, even with Codex open. No files change and no backup is created. |
 | **2** | **Full reset** · Close Codex and its CLI. Review the files, choose a backup and type `RESET` to apply the changes. |
 | **3** | **Restore** · Select a backup. Press **V** to review paths and type `RESTORE` to confirm. |
-| **4** | **My chats** · Browse local chats, archives, automations, projects and agent tasks. Press **S** to search and **Enter** to go back. |
+| **4** | **My chats** · Browse local chats, archives, automations, projects and agent tasks. Press **S** to search, **V** to open a separate window for Persian and other languages, or **Enter** to go back. |
 | **Q** | Quit |
 
 > [!WARNING]
