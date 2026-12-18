@@ -111,6 +111,21 @@ $rows=foreach($i in 1..13){
 $rows+=$rows[0].Replace('Example 1','Renamed chat')
 $persian=-join [char[]](0x686,0x62a)
 $rows[4]=$rows[4].Replace('Example 5',$persian)
+# Only the classic console gets visual-order text. Test shaping without changing the runner font.
+if(Test-Path (Join-Path ([Environment]::SystemDirectory) 'icu.dll')){
+ & {
+  $start=$source.IndexOf('function Initialize-CatalogDisplay')
+  . ([scriptblock]::Create($source.Substring($start,$source.IndexOf('function Show-NamesWindow')-$start)))
+  Initialize-CatalogDisplay
+  $on=@{Enabled=$true}
+  $visual=-join [char[]](0xfe96,0xfb7c)
+  $text="2026-01-03  [Pinned] $persian  [abcdef12]"
+  if((Format-CatalogText $text $on) -cne "2026-01-03  [Pinned] $visual  [abcdef12]"){throw 'Persian shaping or date/ID changed'}
+  if((Format-CatalogText "$persian CLI 123" $on) -cne "CLI 123 $visual"){throw 'Mixed Persian and Latin title failed'}
+  if((Format-CatalogText "$persian [ACTIVE / hourly]" $on) -cne "$visual [ACTIVE / hourly]"){throw 'Automation status moved'}
+  if((Format-CatalogText $text $null) -cne $text){throw 'Changed native Unicode output'}
+ }
+}
 [IO.File]::WriteAllLines($index,[string[]]$rows)
 $archive=Join-Path $env:CODEX_HOME 'archived_sessions\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-000000000002.jsonl.zst'
 $task=Join-Path $env:CODEX_HOME 'automations\test\automation.toml'
@@ -147,7 +162,8 @@ $review=Test-Menu @('2','n','','q')
 if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
 foreach($screen in $trial,$review){
  $details=($screen -split 'REVIEW CHANGES')[-1]
- if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset removes local chats' -or $details -notmatch 'Project names, settings, schedules' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
+ if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset only targets local Codex data' -or $details -notmatch 'Project names, settings and schedules' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
+ if(!$details.Contains('work and outputs folders under Documents\Codex') -or $details -notmatch 'Projects left there may be deleted' -or $details -notmatch 'Move any projects' -or $details -match 'Git repos'){throw 'Check the project warning before reset'}
  if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
 }
 if($review -notmatch 'REVIEW CHANGES(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}

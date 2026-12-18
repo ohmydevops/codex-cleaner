@@ -31,11 +31,12 @@ The home screen shows your Codex Desktop and CLI versions, total usage, estimate
 | **Q** | Quit |
 
 > [!WARNING]
+> **Move projects you want to keep out of the chat folders before resetting.** A full reset targets only local Codex data. Files in these folders can include your projects.
 > A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.
 > A full reset deletes `auth.json` **without a backup**. You may need to sign in again. Restore skips old login files.
 
 **Kept on reset** · Project names, paths, order and appearance, app preferences, automation definitions and database schemas. A scheduled task may stop running if its target chat is deleted.
 
-A local backup occupies space until you remove it. After a successful reset, check Codex and your scheduled tasks. If you no longer need the backup, delete only the dated folder shown at the end. **N** skips the backup and makes deletion permanent. Git repositories, `config.toml`, skills and cloud data stay intact.
+A local backup occupies space until you remove it. After a successful reset, check Codex and your scheduled tasks. If you no longer need the backup, delete only the dated folder shown at the end. **N** skips the backup and makes deletion permanent. `config.toml`, skills and cloud data stay intact.
 
 [Backup details and advanced commands](docs/usage.md)

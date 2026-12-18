@@ -1058,6 +1058,80 @@ function Get-LocalCatalog {
  $groups.Projects=@($groups.Projects | Sort-Object)
  return @{Items=$groups;Partial=$partial}
 }
+function Initialize-CatalogDisplay {
+ if('CodexCleaner.CatalogDisplay' -as [type]){return}
+ $icu=Join-Path ([Environment]::SystemDirectory) 'icu.dll'
+ if(![IO.File]::Exists($icu)){return}
+ $code=@'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace CodexCleaner {
+ public sealed class CatalogDisplay : IDisposable {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct Font {
+   public int Size, Index;
+   public short Width, Height;
+   public int Family, Weight;
+   [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string Face;
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+  [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int size);
+  [DllImport("kernel32.dll")] static extern bool GetCurrentConsoleFontEx(IntPtr h, bool max, ref Font f);
+  [DllImport("kernel32.dll")] static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref Font f);
+  [DllImport(@"ICU_DLL", CallingConvention=CallingConvention.Cdecl, CharSet=CharSet.Unicode, ExactSpelling=true)]
+  static extern int ubiditransform_transform(IntPtr ctx, string src, int length, [Out] char[] dest, int capacity,
+    byte inLevel, int inOrder, byte outLevel, int outOrder, int mirror, uint shaping, ref int error);
+
+  // Classic conhost paints individual cells. Shape the title in visual order only for display.
+  public static string Visual(string text) {
+   var dest = new char[text.Length + 1];
+   int error = 0;
+   // Default paragraph direction, logical to LTR cells, mirror brackets, U_SHAPE_LETTERS_SHAPE.
+   int n = ubiditransform_transform(IntPtr.Zero, text, text.Length, dest, dest.Length, 0xfe, 0, 0, 1, 1, 8, ref error);
+   if (error > 0 || n < 1 || n > dest.Length) return text;
+   return new string(dest,0,n).Replace("\u200c","").Replace("\u200d","");
+  }
+
+  readonly IntPtr handle = GetStdHandle(-11);
+  Font original;
+  bool restore;
+  public bool Enabled { get; private set; }
+  public CatalogDisplay() {
+   var name = new StringBuilder(64);
+   GetClassName(GetConsoleWindow(), name, name.Capacity);
+   if (name.ToString() != "ConsoleWindowClass" || Visual("\u0686\u062a") == "\u0686\u062a") return;
+   original.Size = Marshal.SizeOf(typeof(Font));
+   if (!GetCurrentConsoleFontEx(handle, false, ref original)) return;
+   var current = original;
+   if (original.Face != "Courier New") {
+    current.Face = "Courier New";
+    current.Family = 54; current.Index = 0; current.Width = 0;
+    restore = SetCurrentConsoleFontEx(handle, false, ref current);
+    if (!restore || !GetCurrentConsoleFontEx(handle, false, ref current)) return;
+   }
+   Enabled = current.Face == "Courier New";
+  }
+  public void Dispose() {
+   if (restore) SetCurrentConsoleFontEx(handle, false, ref original);
+   restore = false;
+  }
+ }
+}
+'@
+ Add-Type -TypeDefinition ($code.Replace('ICU_DLL',$icu))
+}
+
+function Format-CatalogText([string]$Text,$Display){
+ if(!$Display.Enabled -or $Text -notmatch '[\u0600-\u06ff]'){return $Text}
+ # Keep dates, pinned markers, short IDs and automation status outside the RTL title.
+ if($Text -match '^((?:\d{4}-\d\d-\d\d  | {12})?(?:\[(?:Pinned|Archived)\] )*)(.*?)( {1,2}\[[^\[\]]+\])?$'){
+  $prefix=$Matches[1];$name=$Matches[2];$suffix=$Matches[3]
+  return $prefix+[CodexCleaner.CatalogDisplay]::Visual($name)+$suffix
+ }
+ return $Text
+}
 function Show-NamesWindow($Groups){
  # Legacy console fonts may lack Persian glyphs. Use Windows text rendering on request.
  $rows=foreach($section in $Groups.Keys){
@@ -1083,6 +1157,24 @@ function Show-LocalCatalog($Navigation=$null) {
   if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
   return
  }
+ $display=$null
+ try{
+  if(!$Plain -and ![Console]::IsOutputRedirected -and !$env:WT_SESSION -and $Host.Name -eq 'ConsoleHost'){
+   foreach($key in $sections){
+    if($catalog.Items[$key] -match '[\u0600-\u06ff]'){
+     try{
+      Initialize-CatalogDisplay
+      if('CodexCleaner.CatalogDisplay' -as [type]){$display=[CodexCleaner.CatalogDisplay]::new()}
+     }catch{} # Windows versions without ICU can still use the separate window.
+     break
+    }
+   }
+  }
+  Show-CatalogPages $catalog $Navigation $display
+ }finally{if($display){$display.Dispose()}}
+}
+function Show-CatalogPages($Catalog,$Navigation,$Display){
+ $sections=@($catalog.Items.Keys)
  $tab=0;$page=0;$filter=''
  $limit=12
  while($true){
@@ -1097,14 +1189,14 @@ function Show-LocalCatalog($Navigation=$null) {
   Show-Line "  [1] Chats ($($groups.Chats.Count))   [2] Archived ($($groups.Archived.Count))   [3] Automations ($($groups.Automations.Count))" White
   Show-Line "  [4] Projects ($($groups.Projects.Count))   [5] Agent tasks ($($groups.'Agent tasks'.Count))" White
   Show-Line $divider DarkGray
-  Show-Line "  $key ($($items.Count))  $filter" Cyan
+  Show-Line "  $key ($($items.Count))  $(Format-CatalogText $filter $Display)" Cyan
   if(!$items.Count){Show-Line '  No entries.'}
   for($i=$page*$limit;$i -lt [Math]::Min($items.Count,($page+1)*$limit);$i++){
-   Show-Line ('  {0,3}  {1}' -f ($i+1),$items[$i]) White
+   Show-Line ('  {0,3}  {1}' -f ($i+1),(Format-CatalogText $items[$i] $Display)) White
   }
   if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
   Show-Line $divider DarkGray
-  Show-Line '  [V] Open window for Persian and other languages' Cyan
+  Show-Line '  [V] Open in a separate window' Cyan
   $answer=Read-Host '  [N] Next   [P] Prev   [S] Search   [Enter] Back   [Q] Quit'
   if($answer -eq 'v'){
    try{Show-NamesWindow $groups}
@@ -1461,10 +1553,14 @@ if($reset){
  Show-ResetBreakdown $bytes
  if($plan.Count){
   Show-Line $divider DarkGray
-  Show-Line '  A full reset removes local chats, archives and pasted images.' White
-  Show-Line '  It deletes chat work and outputs under Documents\Codex.' White
-  Show-Line '  It clears cache, logs and history and keeps the database tables.' White
-  Show-Line '  Project names, settings, schedules and Git repos stay.' White
+  Show-Line '  A full reset only targets local Codex data.' White
+  Show-Line '  It removes chats, archives, pasted images, cache and logs.' White
+  Show-Line '  It clears history and keeps the database tables.' White
+  Show-Line '  Project names, settings and schedules stay.' White
+  Show-Line $divider DarkGray
+  Show-Line '  Check the work and outputs folders under Documents\Codex.' Yellow
+  Show-Line '  Projects left there may be deleted along with chat files.' Yellow
+  Show-Line '  Move any projects you want to keep before resetting.' Yellow
   Show-AutomationWarning
   if($hasAuth){
    Show-Line '  Your sign-in file (auth.json) is deleted without a backup.' Yellow
