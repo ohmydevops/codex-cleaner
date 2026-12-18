@@ -4,7 +4,13 @@ Close Codex and its CLI before changing files. On Windows the home screen shows 
 
 On Windows, **1** runs a rehearsal (`simulate`) with the same backup choice and typed `RESET` confirmation as **2**. The rehearsal only estimates the work. It skips live database checks when Codex is running and never checkpoints a WAL, writes a backup or edits a file. Close Codex and its CLI before **2** (real reset) or **3** (restore). **Q** quits. Standalone `dry-run` lists individual targets, while `dry-run -Interactive` prints the storage summary.
 
-The Windows bars compare scanned local data with the maximum you could free without a backup. The total includes Codex home, browser data, desktop logs, local tools, runtimes, local backups, matching temporary images and eligible chat work and outputs. The estimate uses logical sizes and skips linked paths. The no-backup estimate is an upper bound because some rows and the database structure remain. A backup on the same drive typically frees almost nothing. Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
+**4** opens **My chats** while Codex is running or closed. Choose a section with **1–5**, use **N** and **P** to change pages, and **S** to search that section. An empty search clears the filter. **Enter** returns to the menu. Run `chats -Plain` to print the local list. The tool combines session filenames, indexed names, local SQLite metadata and automation definitions. If a chat has no name it shows a short ID. Linked or unavailable sources can leave gaps. Cloud-only chats are outside this list.
+
+The Windows home screen shows total usage and potential savings. The bars compare the reset categories. Total usage includes Codex home, browser data, desktop logs, local tools, runtimes, matching temporary images and eligible chat work and outputs. Existing backups are excluded. The estimate uses logical sizes and skips linked paths. Savings are an upper bound because some rows and the database structure remain. Keeping a backup on the same drive reduces the space freed.
+
+Reset preserves automation definitions and schedules and removes run history. The review warns when a local `automation.toml` points to a chat file in the reset plan. A task that needs the deleted chat may stop running. Check the next scheduled run before discarding your backup.
+
+Restore verifies files individually. An interruption can leave a partial restore. Keep the backup until recovery is complete.
 
 ### Windows database handling
 
@@ -68,7 +74,7 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 - A backup in `~/.codex-cleaner-backups` records each original file path and SHA-256 digest. It can contain private chats and sensitive files in **unencrypted** form. Keep it private. Files are copied and verified before removal. A backup on the same drive takes up space.
 - **3** on Windows (**2** in Bash) lists backups. Choose one and type `RESTORE`. The tool verifies files, offers to back up conflicts and restores the recorded paths. Keep the same account and storage layout. This is a file restore, not an atomic rollback. New unrelated files remain. Temporary files, locks or version changes can affect results.
 
-Each backup is a dated, uncompressed folder. Numbered copies such as `0.bin` map to original paths and SHA-256 digests in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep these files together with `manifest.sha256`. Choose **Restore** on the home screen and select a backup. At the final prompt, **V** lists every path marked **Create** or **Replace** before you confirm with `RESTORE`.
+On Windows, a successful operation that creates a backup displays its exact folder at the end. Once you have checked Codex and no longer need recovery, you can delete just that folder. Each backup is a dated, uncompressed folder. Numbered copies such as `0.bin` map to original paths and SHA-256 digests in `manifest.json` on Windows or `manifest` on macOS and Linux. Keep these files together with `manifest.sha256`. Choose **Restore** on the home screen and select a backup. At the final prompt, **V** lists every path marked **Create** or **Replace** before you confirm with `RESTORE`.
 
 ## Coverage and limits
 

@@ -31,7 +31,7 @@ $marker=Join-Path $env:CODEX_HOME '.sqlite-maintenance.lock'
 [IO.File]::WriteAllText($marker,'')
 & $tool check -Plain
 [IO.File]::WriteAllBytes($file,[byte[]]@())
-$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$true)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($file,$true)
 try{
  if($db.Query('PRAGMA journal_mode=WAL') -ne 'wal'){throw 'Cannot prepare WAL fixture'}
  $null=$db.Query('CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER)')
@@ -62,7 +62,7 @@ foreach($script:backupChoice in 'Y','N'){
  $log=& $tool database -Plain 6>&1 | Out-String
  if($log -notlike '*1 diagnostic rows*compacted and verified*'){throw $log}
  # Reopen normally to check the persisted journal mode. Immutable connections omit WAL handling.
- $db=[CodexCleaner.WindowsSQLiteV2]::new($file,$true)
+ $db=[CodexCleaner.WindowsSQLiteV3]::new($file,$true)
  try{
   if($db.Query('PRAGMA journal_mode') -ne 'wal'){throw 'Changed journal mode'}
   if($db.Query('SELECT group_concat(id) FROM logs') -ne '2'){throw 'Unexpected surviving log rows'}
@@ -79,7 +79,7 @@ $before=(Get-FileHash -LiteralPath $file).Hash
 Start-Sleep -Seconds 1
 & $tool reset -Plain | Out-Null
 if(!(Test-Path -LiteralPath $file) -or !(Test-Path -LiteralPath $marker)){throw 'Wrong reset scope'}
-$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($file,$false)
 try{if($db.Query('SELECT count(*) FROM logs') -ne '0'){throw 'Log data survived reset'}}finally{$db.Dispose()}
 $script:backupChoice='N'
 & $tool restore -Plain | Out-Null
@@ -90,7 +90,7 @@ if((Get-FileHash -LiteralPath $file).Hash -ne $before){throw 'Restored SQLite fi
 $script:backupChoice='Y'
 $live=Join-Path $root 'live.sqlite'
 [IO.File]::Copy($file,$live)
-$db=[CodexCleaner.WindowsSQLiteV2]::new($live,$true)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($live,$true)
 try{
  $null=$db.Query('PRAGMA wal_autocheckpoint=0')
  $null=$db.Query('INSERT INTO logs VALUES(3,123)')
@@ -116,7 +116,7 @@ $auth=Join-Path $env:CODEX_HOME 'auth.json'
 [IO.File]::WriteAllText($auth,'test-login')
 $beforeTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 $trial=& $tool simulate -Plain 6>&1 | Out-String
-if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'deletes auth.json without backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and verify 1 files'){throw 'Missing simulation steps'}
+if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'sign-in file \(auth\.json\) is deleted without a backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and verify 1 file\.'){throw 'Missing simulation steps'}
 $afterTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 if(Compare-Object $beforeTrial $afterTrial){throw 'Simulation changed fixture files'}
 $script:cancel=$true
@@ -125,11 +125,11 @@ if((Get-FileHash -LiteralPath $file).Hash -ne $original -or (Get-FileHash -Liter
 Start-Sleep -Seconds 1
 & $tool reset -Plain | Out-Null
 if(!(Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath "$file-wal") -or (Test-Path -LiteralPath "$file-shm")){throw 'Wrong post-reset WAL state'}
-$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($file,$false)
 try{if($db.Query('SELECT count(*) FROM logs') -ne '0'){throw 'Did not clear WAL-backed logs'}}finally{$db.Dispose()}
 $script:backupChoice='N'
 & $tool restore -Plain | Out-Null
-$db=[CodexCleaner.WindowsSQLiteV2]::new($file,$false)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($file,$false)
 try{if($db.Query('SELECT count(*) FROM logs WHERE id=3 AND ts=123') -ne '1'){throw 'Committed WAL data lost'}}finally{$db.Dispose()}
 # Valid leftover shared memory with a zero-byte WAL must also pass.
 [IO.File]::WriteAllBytes("$file-shm",[byte[]]::new(32768))
@@ -140,25 +140,31 @@ if(!(Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath "$file-wal") -or 
 'PASS busy locks, cancel, empty WAL, committed WAL data, backup and recovery'
 # Known settings and project rows share stores with chat data. Use a small, pinned test schema.
 $desktop=Join-Path $env:CODEX_HOME 'sqlite\codex.db'
+$thread='11111111-2222-3333-4444-555555555555'
+$task=Join-Path $env:CODEX_HOME 'automations\a\automation.toml'
+$rollout=Join-Path $env:CODEX_HOME "sessions\2026\01\02\rollout-2026-01-02T00-00-00-$thread.jsonl"
+$null=New-Item -ItemType File -Path $task,$rollout -Force
+[IO.File]::WriteAllLines($task,@('kind = "heartbeat"','status = "ACTIVE"','rrule = "FREQ=HOURLY;INTERVAL=1"',('target_thread_id = "'+$thread+'"'),'prompt = "private-example"'))
+$taskHash=(Get-FileHash -LiteralPath $task).Hash
 $prefs=Join-Path $env:CODEX_HOME '.codex-global-state.json'
 $json='{"local-projects":{"p":{"name":"Design","rootPaths":["C:\\Projects"]}},"project-order":["p"],"project-appearances":{"p":"pink"},"thread-project-assignments":{"t":"p"},"electron-persisted-atom-state":{"prompt-history":["secret"],"theme":"dark"}}'
 foreach($p in $prefs,"$prefs.bak"){[IO.File]::WriteAllText($p,$json)}
 [IO.File]::WriteAllBytes($desktop,[byte[]]::new(0))
-$db=[CodexCleaner.WindowsSQLiteV2]::new($desktop,$true)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$true)
 try{
  foreach($sql in @(
   'PRAGMA user_version=34','PRAGMA journal_mode=WAL',
   'CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, position INTEGER)',
   'CREATE TABLE project_roots(project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,path TEXT)',
   'CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)',
-  'CREATE TABLE automations(id TEXT PRIMARY KEY, project_id TEXT)',
+  'CREATE TABLE automations(id TEXT PRIMARY KEY, project_id TEXT, status TEXT, rrule TEXT, target_thread_id TEXT)',
   'CREATE TABLE automation_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, automation_id TEXT REFERENCES automations(id))',
   'CREATE TABLE codex_schema_migrations(version INTEGER)','CREATE TABLE threads(id TEXT PRIMARY KEY)',
   'CREATE INDEX by_position ON projects(position)',
   "INSERT INTO projects VALUES('p','Design',2)","INSERT INTO project_roots VALUES('p','C:\Projects')",
   "INSERT INTO settings VALUES('prompt-history','secret'),('thread-project-assignments','secret'),('theme','dark'),('project-order','p')",
-  "INSERT INTO automations VALUES('a','p')","INSERT INTO automation_runs(automation_id) VALUES('a')",
-  'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('t')"
+  "INSERT INTO automations VALUES('a','p','ACTIVE','FREQ=HOURLY;INTERVAL=1','$thread')","INSERT INTO automation_runs(automation_id) VALUES('a')",
+  'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('$thread')"
  )){$null=$db.Query($sql)}
  $metadata=$db.Query("SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql)) FROM (SELECT * FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name)")
  $sha=[Security.Cryptography.SHA256]::Create()
@@ -172,7 +178,13 @@ $original=(Get-FileHash -LiteralPath $file).Hash
 Assert-Blocked $fixture reset '*0 of *state files updated*'
 if([IO.File]::ReadAllText($prefs) -ne $json){throw 'Partial JSON update'}
 [IO.File]::WriteAllText("$prefs.bak",$json)
-& $fixture reset -Plain | Out-Null
+$trial=& $fixture simulate -Plain | Out-String
+if(!(Test-Path -LiteralPath $rollout)){throw 'Simulation deleted a scheduled chat'}
+$real=& $fixture reset -Plain | Out-String
+foreach($screen in $trial,$real){
+ if($screen -notmatch 'A scheduled task uses a chat' -or $screen -match 'private-example'){throw 'Missing or unsafe scheduled task warning'}
+}
+if((Get-FileHash -LiteralPath $task).Hash -ne $taskHash -or (Test-Path -LiteralPath $rollout)){throw 'Wrong task or chat retention'}
 & $fixture check -Plain
 foreach($p in $prefs,"$prefs.bak"){
  $raw=[IO.File]::ReadAllText($p)
@@ -180,12 +192,33 @@ foreach($p in $prefs,"$prefs.bak"){
  if($raw -match 'secret|thread-project-assignments' -or $obj.'electron-persisted-atom-state'.theme -ne 'dark' -or
   $obj.'local-projects'.p.name -ne 'Design' -or $obj.'project-order'[0] -ne 'p' -or $obj.'project-appearances'.p -ne 'pink'){throw 'Preferences reset incorrectly'}
 }
-$db=[CodexCleaner.WindowsSQLiteV2]::new($desktop,$false)
+$db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$false)
 try{
  if($db.Query("SELECT count(*) FROM projects p JOIN project_roots r ON r.project_id=p.id JOIN automations a ON a.project_id=p.id WHERE p.name='Design' AND p.position=2 AND r.path='C:\Projects'") -ne '1' -or
+    $db.Query("SELECT count(*) FROM automations WHERE status='ACTIVE' AND rrule='FREQ=HOURLY;INTERVAL=1' AND target_thread_id='$thread'") -ne '1' -or
     $db.Query('SELECT version FROM codex_schema_migrations') -ne '34' -or
     $db.Query("SELECT count(*) FROM settings WHERE value IN ('dark','p')") -ne '2' -or
     $db.Query("SELECT count(*) FROM settings WHERE value='secret'") -ne '0' -or
     $db.Query('SELECT count(*) FROM threads') -ne '0' -or $db.Query('SELECT count(*) FROM automation_runs') -ne '0'){throw 'Reset violated retention policy'}
 }finally{$db.Dispose()}
 'PASS retained project structure, settings, automations, migrations and cleared chat data'
+# Read a live WAL, prefer explicit names and never expose the first user message.
+$state=Join-Path $env:CODEX_HOME 'state_5.sqlite'
+[IO.File]::WriteAllBytes($state,[byte[]]::new(0))
+$db=[CodexCleaner.WindowsSQLiteV3]::new($state,$true)
+try{
+ $null=$db.Query('PRAGMA journal_mode=WAL')
+ $null=$db.Query('CREATE TABLE threads(id TEXT, name TEXT, title TEXT, updated_at INTEGER, archived INTEGER, source TEXT, is_pinned INTEGER)')
+ $null=$db.Query("INSERT INTO threads VALUES('t','Local name','private-message',123,0,'vscode',1),('s',NULL,'private-message',123,0,'subagent',0)")
+ $null=$db.Query('CREATE TABLE projects(id TEXT, name TEXT)')
+ $null=$db.Query("INSERT INTO projects VALUES('p','Design')")
+ function Get-LiveWalHash {
+  $stream=[IO.File]::Open("$state-wal",'Open','Read','ReadWrite')
+  try{(Get-FileHash -InputStream $stream).Hash}finally{$stream.Dispose()}
+ }
+ $hash=Get-LiveWalHash
+ $list=& $fixture chats -Plain | Out-String
+ if($list -notmatch '\[Pinned\] Local name' -or $list -notmatch 'Agent tasks \(1\)' -or $list -notmatch 'Projects \(1\)' -or $list -notmatch 'Design' -or $list -match 'private-message|private-example'){throw 'Incorrect local names'}
+ if((Get-LiveWalHash) -ne $hash){throw 'Catalog modified WAL'}
+}finally{$db.Dispose()}
+'PASS live read-only catalog, projects and title privacy'

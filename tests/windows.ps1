@@ -68,38 +68,74 @@ function Test-Menu([string[]]$Keys){
  try{
   $result=(& $menu menu -Plain | Out-String)
   if($global:menuKeys.Count -or $result -notmatch 'Codex Desktop 26\.1000\.20\.0' -or
-     $result -notmatch 'Space used' -or $result -notmatch 'Free without backup.*Up to' -or
-     $result -notmatch '\[1\] Dry run.*\[2\] Full reset.*\[3\] Restore.*\[Q\] Quit' -or
-     $result -match 'Selective cleanup|Toggle|\[4\]'){throw 'Unexpected menu flow'}
+     $result -notmatch 'Space used' -or $result -notmatch 'Space you can free.*Up to' -or
+     $result -notmatch '\[1\] Dry run.*\[2\] Full reset.*\[3\] Restore.*\[4\] My chats.*\[Q\] Quit' -or
+     $result -match 'Selective cleanup|Toggle'){throw 'Unexpected menu flow'}
   return $result
  }finally{$global:menuKeys=$null}
 }
 $result=Test-Menu @('q')
-if(($result.Trim() -split "\n").Count -gt 7 -or ([regex]::Matches($result,'-{66}')).Count -ne 3 -or ([regex]::Matches($result,'[#.]{16}')).Count -ne 2){throw 'Expected two storage bars'}
-if($result -match 'REVIEW CHANGES|Pasted images|Local backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
+if(($result.Trim() -split "\n").Count -gt 13 -or ([regex]::Matches($result,'-{66}')).Count -ne 4 -or ([regex]::Matches($result,'[#.]{16}')).Count -lt 3){throw 'Missing storage breakdown'}
+foreach($label in 'sessions, archived_sessions','Pasted images (Temp)','Cache and logs'){
+ if(!$result.Contains($label)){throw "Missing $label on home screen"}
+}
+if($result -match 'REVIEW CHANGES|backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
 # Retained files must increase usage without inflating the amount that reset can free.
 $kept=Join-Path $env:CODEX_HOME 'skills\example\SKILL.md'
 $null=New-Item -ItemType File -Path $kept -Force
 [IO.File]::WriteAllBytes($kept,[byte[]]::new(1000000))
+$old=Join-Path $root '.codex-cleaner-backups\old.bin'
+$null=New-Item -ItemType File -Path $old -Force
+[IO.File]::WriteAllBytes($old,[byte[]]::new(2000000))
 $after=Test-Menu @('q')
 if($after -notmatch 'Space used.*1 MB' -or ($after -split 'Up to ')[1] -ne ($result -split 'Up to ')[1]){throw 'Wrong space totals'}
+Remove-Item -LiteralPath $old
+Remove-Item -LiteralPath (Split-Path $old)
 if(!(& $tool paths -Plain | Select-String -SimpleMatch 'codex-clipboard-<UUID>.png')){throw 'Missing Temp explanation'}
+# Names only. Include a duplicate rename, a compressed archive and enough rows for paging.
+$index=Join-Path $env:CODEX_HOME 'session_index.jsonl'
+$rows=foreach($i in 1..13){
+ $id='11111111-2222-3333-4444-'+$i.ToString('D12')
+ ConvertTo-Json -Compress -InputObject @{id=$id;thread_name="Example $i";updated_at='2026-01-03T03:04:05Z'}
+}
+$rows+=$rows[0].Replace('Example 1','Renamed chat')
+[IO.File]::WriteAllLines($index,[string[]]$rows)
+$archive=Join-Path $env:CODEX_HOME 'archived_sessions\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-000000000002.jsonl.zst'
+$task=Join-Path $env:CODEX_HOME 'automations\test\automation.toml'
+$null=New-Item -ItemType File -Path $archive,$task -Force
+[IO.File]::WriteAllLines($task,@('name = "Check access"','prompt = "secret-example"','status = "ACTIVE"','rrule = "FREQ=HOURLY"'))
+$hash=(Get-FileHash $index).Hash
+$list=Test-Menu @('4','n','p','s','renamed','2','3','4','5','','q')
+foreach($label in 'Page 2 of 2','Chats (13)','Renamed chat','Archived (1)','Example 2','Check access','hourly','Projects (0)','Agent tasks (0)'){
+ if(!$list.Contains($label)){throw "Catalog missing $label"}
+}
+if($list -match 'secret-example|Type RESET|Example 1\r?\n' -or ($list -split 'CODEX CLEANER').Length -ne 3 -or (Get-FileHash $index).Hash -ne $hash){throw 'Catalog exposed content, changed files or failed to return'}
+if((Test-Menu @('4','q')) -notmatch 'MY CHATS'){throw 'Cannot quit catalog'}
+Remove-Item -LiteralPath $archive,$index,$task
+
 $result=Test-Menu @('2','q')
 if($result -notmatch 'Close Codex and its CLI' -or $result -match 'REVIEW CHANGES'){throw 'Open Codex must block real reset'}
 $global:prompts=@()
 $trial=Test-Menu @('1','','RESET','q')
+if($trial -match 'scheduled task'){throw 'Unexpected automation warning'}
 if($trial -match 'Checking files before reset|Real reset blocked' -or $trial -notmatch 'Close Codex and its CLI before a real reset'){throw 'Unexpected live file checks during rehearsal'}
+if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would back up and verify .*files \('){throw 'Unexpected backup details in rehearsal'}
+if($trial -notmatch 'Potential savings after backup removal.*Up to'){throw 'Missing estimate after backup removal'}
 if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and verify' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
 if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false
 $global:prompts=@()
 $trial=Test-Menu @('1','n','RESET','q')
-if($trial -notmatch 'cannot undo' -or $trial -match 'Would back up' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
+if($trial -notmatch 'Potential savings without a backup.*Up to' -or $trial -notmatch 'cannot undo' -or $trial -match 'Would back up' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
 $dryPrompts=$global:prompts -join '|'
 $global:prompts=@()
 $review=Test-Menu @('2','n','','q')
 if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
-if($review -notmatch 'Pasted images' -or $review -notmatch 'Little space freed' -or $review -notmatch 'Permanent' -or $review -notmatch 'Projects, settings, automations'){throw 'Missing reset details'}
+foreach($screen in $trial,$review){
+ $details=($screen -split 'REVIEW CHANGES')[-1]
+ if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset removes local chats' -or $details -notmatch 'Project names, settings, schedules' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
+ if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
+}
 if($review -notmatch 'REVIEW CHANGES(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}
 if((Test-Menu @('1','q','q')) -notmatch 'Cancelled'){throw 'Expected dry run cancellation'}
 $null=Test-Menu @('3','q')
@@ -170,17 +206,19 @@ foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\f
 $nested=Join-Path (Split-Path $output) 'Credentials.json'
 [IO.File]::WriteAllText($nested,'protected-nested')
 $preview=& $tool dry-run -Plain 6>&1 | Out-String
-if($preview -match 'auth\.json\.|auth\.lock|cap_sid|installation_id|credentials\.json' -or $preview -notmatch 'deletes auth\.json without backup'){throw 'Unexpected reset preview'}
+if($preview -match 'auth\.json\.|auth\.lock|cap_sid|installation_id|credentials\.json' -or $preview -notmatch 'sign-in file \(auth\.json\) is deleted without a backup'){throw 'Unexpected reset preview'}
 $global:answer='cancel'
 & $tool reset -Plain | Out-Null
 if([IO.File]::ReadAllText($auth) -cne 'test-login' -or [IO.File]::GetLastWriteTimeUtc($auth) -ne $loginTime){throw 'Preview or cancel changed the login file'}
 Start-Sleep -Seconds 1
 $global:answer='RESET'
-& $tool reset -Plain
+$completed=& $tool reset -Plain 6>&1 | Out-String
 Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
 if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Reset changed maintenance marker'}
 $set=Get-ChildItem "$root\.codex-cleaner-backups" -Directory | Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
+$end=($completed -split 'Skipped 0\.')[-1]
+if(!$completed.Contains('Skipped 0.') -or !$end.Contains($set.FullName) -or $end -notmatch 'Open Codex' -or $end -notmatch 'no longer need this backup' -or $end -notmatch 'delete this folder'){throw 'Missing final backup folder or guidance'}
 $manifest=Join-Path $set.FullName 'manifest.json'
 if([IO.File]::ReadAllText($manifest) -match 'auth\.json|auth\.lock|cap_sid|installation_id|credentials\.json'){throw 'Login path in backup'}
 foreach($copy in (Get-ChildItem $set.FullName -Filter '*.bin')){
@@ -222,7 +260,9 @@ if([IO.File]::ReadAllText($db) -ne 'saved'){throw 'Changed DB on failed restore'
 $before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count
 $global:backupChoice='N'
 $global:answer='RESET'
-if(!(& $mockTool reset -Plain | Select-String 'cannot undo')){throw 'Missing no-backup warning'}
+$unbacked=& $mockTool reset -Plain 6>&1 | Out-String
+if($unbacked -match 'Backup saved in|delete this folder'){throw 'Stale backup shown'}
+if($unbacked -notmatch 'cannot undo'){throw 'Missing no-backup warning'}
 Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'No-backup reset kept the login file'}
 if($global:queries -or (Test-Path $chat) -or !(Test-Path $project) -or @(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count -ne $before){throw 'No-backup reset failed'}

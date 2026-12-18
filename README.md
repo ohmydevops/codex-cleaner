@@ -20,21 +20,22 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($s)) }
 
 ### Preview, reset or restore
 
-The home screen shows your Codex Desktop version, storage used and how much you could free without a backup.
+The home screen shows your Codex Desktop version, total usage, estimated savings and a breakdown by folder.
 
 | Key | Action |
 | --- | --- |
 | **1** | **Dry run** · Try the same prompts, including `RESET`, even with Codex open. No files change and no backup is created. |
 | **2** | **Full reset** · Close Codex and its CLI. Review the files, choose a backup and type `RESET` to apply the changes. |
 | **3** | **Restore** · Select a backup. Press **V** to review paths and type `RESTORE` to confirm. |
+| **4** | **My chats** · Browse local chats, archives, automations, projects and agent tasks. Press **S** to search and **Enter** to go back. |
 | **Q** | Quit |
 
 > [!WARNING]
 > A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.
 > A full reset deletes `auth.json` **without a backup**. You may need to sign in again. Restore skips old login files.
 
-**Kept on reset** · Project names, paths, order and appearance, app preferences, automation definitions and database schemas. An automation linked to a deleted chat may need a new target.
+**Kept on reset** · Project names, paths, order and appearance, app preferences, automation definitions and database schemas. A scheduled task may stop running if its target chat is deleted.
 
-A backup on the same drive usually frees almost no space. **N** skips the backup and makes deletion permanent. Git repositories, `config.toml`, skills and cloud data stay intact.
+A local backup occupies space until you remove it. After a successful reset, check Codex and your scheduled tasks. If you no longer need the backup, delete only the dated folder shown at the end. **N** skips the backup and makes deletion permanent. Git repositories, `config.toml`, skills and cloud data stay intact.
 
 [Backup details and advanced commands](docs/usage.md)

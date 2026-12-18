@@ -1,7 +1,7 @@
 # Codex Cleaner | Windows PowerShell 5.1+ | no modules required
 [CmdletBinding()]
 param(
- [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate')][string]$Mode='menu',
+ [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate','chats')][string]$Mode='menu',
  [ValidateRange(1,3650)][int]$Days=30,
  [switch]$Interactive, [switch]$NoWeb, [switch]$NoCode, [switch]$NoLogs,
  [switch]$Clipboard, [switch]$Top, [switch]$Plain
@@ -12,7 +12,8 @@ if ($Mode -eq 'help') {
   CODEX CLEANER  /  Windows
   .\codex-cleaner.ps1 [scan|list|clean|auto] [-Days 30] [-Clipboard] [-Top] [-Plain]
 
-  menu    Show disk usage, dry run, full reset and restore
+  menu    Show disk usage and available actions
+  chats   List local chat names, archives, automations, projects and agents
   scan    Storage report only
   list    Preview all eligible paths
   clean   Preview, then type DELETE to remove those files permanently
@@ -37,9 +38,10 @@ if ($Mode -eq 'menu' -and ([Console]::IsInputRedirected -or [Console]::IsOutputR
 if ($Mode -eq 'auto' -and ($Clipboard -or $Days -lt 30)) {throw 'Auto requires 30+ days and excludes clipboard files.'}
 if (!$env:LOCALAPPDATA -or !$env:APPDATA -or !$env:USERPROFILE) {throw 'Use the Bash edition on macOS and Linux.'}
 $divider='  '+('-'*66)
+$script:lastBackup=$null
 $color = !$Plain -and !$env:NO_COLOR -and ![Console]::IsOutputRedirected
 function Show-Line([string]$Message,[string]$Tint='Gray'){
- if($color -and $Message -match '^  (.{23})  ([#.]{16})  (.+)$'){
+ if($color -and $Message -match '^  (.{23}|.{35})  ([#.]{16})  (.+)$'){
   Write-Host ('  '+$Matches[1]+'  ') -NoNewline -ForegroundColor White
   $barTint=if($Tint -eq 'Green'){'Green'}else{'Cyan'}
   Write-Host ($Matches[2].Replace('#',[char]9642).Replace('.',[char]183)) -NoNewline -ForegroundColor $barTint
@@ -150,7 +152,7 @@ function Assert-NoSidecars([string]$Path){
 }
 function Sync-Database([string]$Path,[string]$Name){
  $hasFrames=[IO.File]::Exists("$Path-wal") -and [IO.FileInfo]::new("$Path-wal").Length -gt 32
- $db=[CodexCleaner.WindowsSQLiteV2]::new($Path,$true)
+ $db=[CodexCleaner.WindowsSQLiteV3]::new($Path,$true)
  try{
   if($db.Query('PRAGMA journal_mode') -ne 'wal'){throw "Unexpected journal mode in $Name"}
   Assert-Schema $db $Name
@@ -172,7 +174,7 @@ function Read-WalGroup([string]$Path,[string]$Name,[string]$Action){
    try{$stream=[IO.File]::Open($part,'Open','Read','None')}
    catch{throw "Database busy. Close Codex and its CLI, then press R."}
    $handles[$suffix]=$stream
-   [CodexCleaner.WindowsSQLiteV2]::CheckLinks($stream)
+   [CodexCleaner.WindowsSQLiteV3]::CheckLinks($stream)
   }
   $main=$handles['']
   $header=[byte[]]::new(32)
@@ -231,7 +233,7 @@ function Read-WalGroup([string]$Path,[string]$Name,[string]$Action){
 
 
 function Initialize-WindowsSQLite {
- if('CodexCleaner.WindowsSQLiteV2' -as [type]){return}
+ if('CodexCleaner.WindowsSQLiteV3' -as [type]){return}
  $dll=Join-Path ([Environment]::SystemDirectory) 'winsqlite3.dll'
  if(![IO.File]::Exists($dll)){throw 'Windows SQLite is unavailable. Cannot verify databases.'}
  # Bind only the system DLL. Use UTF-8 filenames and UTF-16 SQL on both PowerShell editions.
@@ -243,7 +245,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace CodexCleaner {
- public sealed class WindowsSQLiteV2 : IDisposable {
+ public sealed class WindowsSQLiteV3 : IDisposable {
   const string Library = @"__WINDOWS_SQLITE__";
   const CallingConvention C = CallingConvention.Cdecl;
   [DllImport(Library, CallingConvention=C)] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
@@ -270,16 +272,18 @@ namespace CodexCleaner {
 
   IntPtr db;
   FileStream guard;
-  public WindowsSQLiteV2(string path, bool writable) {
+  public WindowsSQLiteV3(string path, bool writable) : this(path, writable, false) {}
+  public WindowsSQLiteV3(string path, bool writable, bool catalog) {
+   if(catalog && writable) throw new ArgumentException("The catalog is read-only.");
    try {
-    // Read-only checks keep writers out. Write mode never creates the main database.
+    // Only the catalog shares with live writers. Reset verification still excludes them.
     if(path!=":memory:" || !writable){
-     guard = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+     guard = File.Open(path, FileMode.Open, FileAccess.Read, catalog ? FileShare.ReadWrite : FileShare.Read);
      CheckLinks(guard);
      if(writable){guard.Dispose(); guard=null;}
     }
     const int ReadOnly=1, ReadWrite=2, UriFlag=64;
-    string name = writable ? path : new Uri(path).AbsoluteUri + "?immutable=1";
+    string name = writable ? path : new Uri(path).AbsoluteUri + (catalog ? "?mode=ro" : "?immutable=1");
     int flags = writable ? ReadWrite : ReadOnly | UriFlag;
     Check(sqlite3_open_v2(Encoding.UTF8.GetBytes(name + "\0"), out db, flags, IntPtr.Zero));
     Query("PRAGMA trusted_schema=OFF");
@@ -339,7 +343,7 @@ FROM (SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqli
 function Read-Database([string]$Path,[string]$Name){
  if($Name -cnotin $profiles.Keys){throw "Unknown database in backup. $Name"}
  if(!(Test-Physical $Path) -or ![IO.File]::Exists($Path)){throw "Missing or linked database $Name"}
- $db=[CodexCleaner.WindowsSQLiteV2]::new($Path,$false)
+ $db=[CodexCleaner.WindowsSQLiteV3]::new($Path,$false)
  try{
   Assert-Schema $db $Name
   if($Action -ne 'check' -and $db.Query('PRAGMA quick_check') -cne 'ok'){throw "Damaged $Name"}
@@ -370,7 +374,7 @@ function Clear-PreferenceCopy([string]$Path){
  $utf8=[Text.UTF8Encoding]::new($false,$true)
  $json=[IO.File]::ReadAllText($Path,$utf8)
  if(!$json -or $json.Contains([char]0)){throw 'Invalid desktop preferences.'}
- $db=[CodexCleaner.WindowsSQLiteV2]::new(':memory:',$true)
+ $db=[CodexCleaner.WindowsSQLiteV3]::new(':memory:',$true)
  try{
   if($db.Scalar('SELECT json_type(?1)',0,$json) -ne 'object'){throw 'Invalid desktop preferences.'}
   $paths=foreach($key in $historyKeys){"'$.$key'";"'$.electron-persisted-atom-state.$key'"}
@@ -384,7 +388,7 @@ function Clear-PreferenceCopy([string]$Path){
 # Named user tables are cleared only after their complete schema matches a reviewed profile.
 # Retain migration history so Codex does not rerun already applied migrations.
 function Clear-DatabaseCopy([string]$Path,[string]$Name){
- $db=[CodexCleaner.WindowsSQLiteV2]::new($Path,$true)
+ $db=[CodexCleaner.WindowsSQLiteV3]::new($Path,$true)
  try{
   Assert-Schema $db $Name
   $journal=$db.Query('PRAGMA journal_mode')
@@ -452,7 +456,7 @@ function Reset-LocalState {
    $stage=$stages[$p]
    if(!(Test-Physical $stage) -or !(Test-Physical $p) -or !(Test-Target $p $true) -or (Get-Digest $p) -ne $before[$p] -or (Test-Open)){throw 'Database changed. Reset stopped.'}
    Assert-NoSidecars $p
-   [CodexCleaner.WindowsSQLiteV2]::ReplaceDatabase($stage,$p)
+   [CodexCleaner.WindowsSQLiteV3]::ReplaceDatabase($stage,$p)
    $replaced++
   }
  }catch{throw "Reset stopped. $replaced of $($stateTargets.Count) state files updated. $($_.Exception.Message)"}
@@ -477,7 +481,7 @@ function Compress-DiagnosticLog($Report,[string]$Snapshot,[long]$Cutoff){
  [IO.File]::Copy($file,$stage,$false)
  try{
   if(!(Test-Physical $stage) -or (Get-Digest $stage) -ne $original){throw 'Log database changed'}
-  $db=[CodexCleaner.WindowsSQLiteV2]::new($stage,$true)
+  $db=[CodexCleaner.WindowsSQLiteV3]::new($stage,$true)
   try{
    Assert-Schema $db $name
    $journal=$db.Query('PRAGMA journal_mode')
@@ -494,7 +498,7 @@ function Compress-DiagnosticLog($Report,[string]$Snapshot,[long]$Cutoff){
   foreach($suffix in '-wal','-shm','-journal'){
    if((Test-Path -LiteralPath ($file+$suffix)) -or (Test-Path -LiteralPath ($stage+$suffix))){throw 'Log database is busy'}
   }
-  [CodexCleaner.WindowsSQLiteV2]::ReplaceDatabase($stage,$file)
+  [CodexCleaner.WindowsSQLiteV3]::ReplaceDatabase($stage,$file)
  }finally{if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
 }
 
@@ -526,7 +530,7 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
    try{$probe=[IO.File]::Open($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)}
    catch{throw 'Database maintenance lock is busy or inaccessible. Close Codex and retry.'}
    try{
-    [CodexCleaner.WindowsSQLiteV2]::CheckLinks($probe)
+    [CodexCleaner.WindowsSQLiteV3]::CheckLinks($probe)
     if($probe.Length -ne 0){throw 'Unexpected maintenance marker. Leave it in place.'}
    }finally{$probe.Dispose()}
   }elseif($item.Name -match '\.(sqlite|db)($|-)'){$item}
@@ -595,7 +599,8 @@ function Show-Step($Label,$Index,$Total,$Path){
   if($Index -gt 1 -and $Index -lt $Total -and $progressTimer.ElapsedMilliseconds -lt 80){return}
   $progressTimer.Restart()
   $width=[Math]::Max(20,[Math]::Min(88,[Console]::WindowWidth-2))
-  $line="  $Label  $Index/$Total  $([IO.Path]::GetFileName($Path))"
+  $line="  $Label  $Index/$Total"
+  if($Index -lt $Total){$line+="  $([IO.Path]::GetFileName($Path))"}
   Write-Host ("`r"+$line.PadRight($width).Substring(0,$width)) -NoNewline -ForegroundColor Cyan
   if($Index -eq $Total){Write-Host ''}
  }else{Show-Line "  [$Label $Index/$Total] $Path"}
@@ -622,15 +627,21 @@ function Assert-Space([long]$Bytes,[long]$Count,[string]$Purpose,[string]$Locati
  $required=$Bytes+($Count*64KB)+[math]::Max([long]64MB,[long][math]::Ceiling($Bytes*0.05))
  $free=Get-AvailableBytes $Location
  if($null -eq $free -or $free -lt 0){throw 'Free space unavailable. Nothing changed.'}
- Write-Host "  $Purpose / $(Format-Size $required) required with reserve / $(Format-Size $free) available"
- if($free -lt $required){throw "Insufficient space. Need $(Format-Size ($required-$free)) more. Nothing removed."}
+ if($free -lt $required){throw "$Purpose. Insufficient space. Need $(Format-Size ($required-$free)) more. Nothing removed."}
 }
 function Show-BackupInfo {
- Write-Host ''
- Write-Host "    Folder     $vault"
- Write-Host '    Backup files are unencrypted. Keep them private.'
- Write-Host ''
+ Show-Line '  Backups are unencrypted. Keep them private.'
+ Show-Line '  The backup takes up space until you delete it.'
 }
+function Show-BackupResult([string]$Path){
+ if(!$Path){return}
+ Show-Line $divider DarkGray
+ Show-Line '  Backup saved in this folder' Cyan
+ Show-Line "  $Path" White
+ Show-Line '  Open Codex and check that everything works.'
+ Show-Line '  If you no longer need this backup, you can delete this folder.'
+}
+
 function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=0){
  if(!$Items.Count){return}
  $total=$ExtraBytes
@@ -642,7 +653,7 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  $dest=Join-Path $vault ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
  $null=New-Item -ItemType Directory -Path $dest
  $records=New-Object 'System.Collections.Generic.List[object]'
- Write-Host "  Copying and verifying $($Items.Count) files in $dest"
+ Write-Host "  Copying and verifying $($Items.Count) files..."
  foreach($f in $Items){
   $p=$f.FullName
   if($f.Name -match $protectedFilePattern -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
@@ -664,7 +675,7 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  }
  [IO.File]::WriteAllText((Join-Path $dest 'manifest.sha256'),(Get-Digest (Join-Path $dest 'manifest.json')))
  $script:lastBackup=$dest
- Write-Host "  Verified backup: $dest"
+ if(!$Interactive){Write-Host "  Verified backup: $dest"}
 }
 function Restore-Snapshot {
  if(!(Test-Physical $vault)){Write-Host '  No backup directory.';return}
@@ -765,6 +776,7 @@ function Restore-Snapshot {
   Show-Step Restored $i $files.Count $p
  }
  Write-Host "  Restored and verified $i files."
+ if($savePrior){Show-BackupResult $script:lastBackup}
 }
 function Get-ResetWorkingBytes {
  $total=0L
@@ -786,7 +798,8 @@ function Show-ResetSimulation {
   elseif($working){Assert-Space $working $stateTargets.Count 'Reset working space'}
  }catch{Show-Line "  [!] $($_.Exception.Message)" Yellow}
  if($backup){
-  Show-Line "  Would back up and verify $($backupItems.Count) files ($(Format-Size $backupBytes))."
+  $unit=if($backupItems.Count -eq 1){'file'}else{'files'}
+  Show-Line "  Would back up and verify $($backupItems.Count) $unit."
   if($Interactive -and ![Console]::IsOutputRedirected){
    foreach($label in 'Would back up','Would verify'){
     $i=0
@@ -798,16 +811,16 @@ function Show-ResetSimulation {
   Show-Line "  Would clear history in $($stateTargets.Count) files and verify databases."
  }
  $count=0
- $size=0L
  foreach($item in $plan){
   if($stateTargets.ContainsKey($item.FullName)){continue}
   $count++
-  $size+=$item.Length
   if($Interactive -and ![Console]::IsOutputRedirected){Show-Step 'Would remove' $count ($plan.Count-$stateTargets.Count) $item.FullName}
  }
- Show-Line "  Would remove $count files ($(Format-Size $size))."
+ if($count){Show-Line "  Would remove $count files."}
  Show-Line $divider DarkGray
  Show-Line '  Dry run complete. No files changed. No backup created.' Green
+ $when=if($backup){'Potential savings after backup removal'}else{'Potential savings without a backup'}
+ Show-Line ('  {0,-40}{1,26}' -f $when,"Up to $(Format-Size $bytes)") White
 }
 
 
@@ -845,19 +858,222 @@ function Measure-KeptFolder([string]$Path) {
  return $size
 }
 
+# Read only the metadata needed for the list and the reset warning.
+function Read-LocalTasks {
+ $root=Join-Path $base 'automations'
+ if(!(Test-Path -LiteralPath $root -ErrorAction Stop)){return}
+ if(!(Test-Physical $root)){throw 'Linked folder'}
+ foreach($folder in (Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)){
+  if(!(Test-Physical $folder.FullName)){throw 'Linked folder'}
+  $path=Join-Path $folder.FullName 'automation.toml'
+  if(![IO.File]::Exists($path)){continue}
+  if(!(Test-Physical $path)){throw 'Linked definition'}
+  $fields=@{id=$folder.Name}
+  foreach($line in [IO.File]::ReadLines($path)){
+   if($line -match '^\s*(id|name|status|rrule|target_thread_id)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$'){
+    $fields[$Matches[1]]=[regex]::Unescape($Matches[2])
+   }elseif($line -match '^\s*(id|name|status|rrule|target_thread_id)\s*=\s*''([^'']*)'''){
+    $fields[$Matches[1]]=$Matches[2]
+   }
+  }
+  [pscustomobject]$fields
+ }
+}
+function Show-AutomationWarning {
+ try{
+  $targets=@{}
+  foreach($task in (Read-LocalTasks)){
+   if($task.target_thread_id){$targets[$task.target_thread_id]=$true}
+  }
+  if(!$targets.Count){return}
+  foreach($item in $plan){
+   if($item.Name -match '^rollout-.*-([a-f0-9-]{36})\.jsonl(\.zst)?$' -and $targets.ContainsKey($Matches[1])){
+    Show-Line '  A scheduled task uses a chat this reset would delete.' Yellow
+    Show-Line '  Its schedule stays, but the task may stop running.' Yellow
+    return
+   }
+  }
+ }catch{Show-Line '  Could not check which scheduled tasks depend on chats.' Yellow}
+}
+
+function Get-DisplayName([string]$Text){
+ # Treat imported names as text, never terminal control sequences.
+ return ($Text -replace '[\p{Cc}\u202a-\u202e\u2066-\u2069]',' ' -replace '\s+',' ').Trim()
+}
+function Read-CatalogRows($Path,$Sql){
+ if(![IO.File]::Exists($Path)){return}
+ if(!(Test-Physical $Path)){throw 'Linked database'}
+ $live=[IO.File]::Exists("$Path-wal")
+ if($live -and (!(Test-Physical "$Path-wal") -or !(Test-Physical "$Path-shm"))){throw 'Unavailable WAL'}
+ Initialize-WindowsSQLite
+ $db=[CodexCleaner.WindowsSQLiteV3]::new($Path,$false,$live)
+ try{
+  $null=$db.Query('PRAGMA query_only=ON')
+  $json=$db.Query($Sql)
+ }finally{$db.Dispose()}
+ if($json){ConvertFrom-Json -InputObject $json}
+}
+function Get-LocalCatalog {
+ $threads=@{}
+ $tasks=@{}
+ $projects=@{}
+ $partial=$false
+ $index=Join-Path $base 'session_index.jsonl'
+ if([IO.File]::Exists($index)){
+  try{
+   if(!(Test-Physical $index)){throw 'Linked index'}
+   foreach($line in [IO.File]::ReadLines($index)){
+    if(!$line.Trim()){continue}
+    try{
+     $row=ConvertFrom-Json -InputObject $line
+     if($row.id -notmatch '^[a-f0-9-]{36}$'){continue}
+     $date=if($row.updated_at){([datetime]$row.updated_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')}else{''}
+     $threads[$row.id]=@{name=$row.thread_name;date=$date}
+    }catch{$partial=$true}
+   }
+  }catch{$partial=$true}
+ }
+ # Include unnamed rollouts, archived sessions and compressed chats even without SQLite.
+ foreach($group in 'sessions','archived_sessions'){
+  $root=Join-Path $base $group
+  if(![IO.Directory]::Exists($root)){continue}
+  try{
+   if(!(Test-Physical $root)){throw 'Linked folder'}
+   $dirs=[Collections.Generic.Stack[string]]::new()
+   $dirs.Push($root)
+   while($dirs.Count){
+    foreach($file in ([IO.DirectoryInfo]$dirs.Pop()).GetFileSystemInfos()){
+     if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+     if($file -is [IO.DirectoryInfo]){
+      if($file.Name -match '^\d{2,4}$'){$dirs.Push($file.FullName)}
+     }elseif($file.Name -match '^rollout-(\d{4}-\d\d-\d\d)T.+-([a-f0-9-]{36})\.jsonl(\.zst)?$'){
+      $id=$Matches[2]
+      if(!$threads[$id]){$threads[$id]=@{date=$Matches[1]}}
+      $threads[$id].archived=$group -eq 'archived_sessions'
+     }
+    }
+   }
+  }catch{$partial=$true}
+ }
+ $dbRoot=if($env:CODEX_SQLITE_HOME){$env:CODEX_SQLITE_HOME}else{$base}
+ $stateFile=Join-Path $dbRoot 'state_5.sqlite'
+ # In Codex, title may contain the first prompt. Only request the explicit name.
+ try{
+  $sql="SELECT json_group_array(json_object('id',id,'name',name,'date',datetime(updated_at,'unixepoch','localtime'),'archived',archived,'agent',source LIKE '%subagent%','pinned',is_pinned)) FROM threads"
+  foreach($row in (Read-CatalogRows $stateFile $sql)){
+   if(!$row.id){continue}
+   if(!$row.name){$row.name=$threads[$row.id].name}
+   $threads[$row.id]=$row
+  }
+ }catch{$partial=$true}
+ try{
+  foreach($row in (Read-CatalogRows $stateFile "SELECT json_group_array(json_object('id',id,'name',name)) FROM projects")){
+   if($row.name){$projects[$row.id]=$row.name}
+  }
+ }catch{$partial=$true}
+ $prefs=Join-Path $base '.codex-global-state.json'
+ if([IO.File]::Exists($prefs)){
+  try{
+   if(!(Test-Physical $prefs)){throw 'Linked settings'}
+   $data=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($prefs))
+   foreach($entry in $data.'local-projects'.PSObject.Properties){
+    if($entry.Value.name){$projects[$entry.Name]=$entry.Value.name}
+   }
+  }catch{$partial=$true}
+ }
+ try{
+  foreach($task in (Read-LocalTasks)){$tasks[$task.id]=$task}
+ }catch{$partial=$true}
+ try{
+  $sql="SELECT json_group_array(json_object('id',id,'name',name,'status',status,'rrule',rrule,'target_thread_id',target_thread_id)) FROM automations"
+  foreach($task in (Read-CatalogRows (Join-Path $base 'sqlite\codex.db') $sql)){
+   if($task.id){$tasks[$task.id]=$task}
+  }
+ }catch{$partial=$true}
+
+ $groups=[ordered]@{Chats=@();Archived=@();Automations=@();Projects=@();'Agent tasks'=@()}
+ foreach($id in ($threads.Keys | Sort-Object {$threads[$_].date}, {$_} -Descending)){
+  $row=$threads[$id]
+  $section=if($row.agent){'Agent tasks'}elseif($row.archived){'Archived'}else{'Chats'}
+  $name=Get-DisplayName $row.name
+  if(!$name){$name='Untitled '+($id -replace '^.*(.{8})$','$1')}
+  if($row.pinned){$name='[Pinned] '+$name}
+  if($row.agent -and $row.archived){$name='[Archived] '+$name}
+  $groups[$section]+=('{0,-10}  {1}' -f ($row.date -split ' ')[0],$name)
+ }
+ foreach($task in ($tasks.Values | Sort-Object name)){
+  $frequency=if($task.rrule -match 'FREQ=([A-Z]+)'){$Matches[1].ToLowerInvariant()}else{'scheduled'}
+  if($task.rrule -match 'INTERVAL=([0-9]+)' -and $Matches[1] -ne '1'){$frequency=$task.rrule}
+  $target=if($task.target_thread_id){'linked chat'}else{'no linked chat'}
+  $groups.Automations+=Get-DisplayName "$($task.name)  [$($task.status) / $frequency / $target]"
+ }
+ $groups.Projects=@($projects.Values | ForEach-Object {Get-DisplayName $_} | Sort-Object)
+ return @{Items=$groups;Partial=$partial}
+}
+function Show-LocalCatalog($Navigation=$null) {
+ if($Navigation){Show-Line '  Reading local names...' Cyan}
+ $catalog=Get-LocalCatalog
+ $sections=@($catalog.Items.Keys)
+ if(!$Navigation){
+  foreach($key in $sections){
+   Show-Line "  $key ($($catalog.Items[$key].Count))" Cyan
+   foreach($line in $catalog.Items[$key]){Show-Line "  $line" White}
+  }
+  if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
+  return
+ }
+ $tab=0;$page=0;$filter=''
+ $limit=12
+ while($true){
+  try{Clear-Host}catch{}
+  $key=$sections[$tab]
+  $items=$catalog.Items[$key]
+  if($filter){$items=@($items | Where-Object {$_.IndexOf($filter,[StringComparison]::OrdinalIgnoreCase) -ge 0})}
+  $pages=[Math]::Max(1,[int][Math]::Ceiling($items.Count/$limit))
+  Show-Line ('  {0,-40}{1,26}' -f 'MY CHATS  /  LOCAL ONLY',"Page $($page+1) of $pages") Cyan
+  Show-Line $divider DarkGray
+  $groups=$catalog.Items
+  Show-Line "  [1] Chats ($($groups.Chats.Count))   [2] Archived ($($groups.Archived.Count))   [3] Automations ($($groups.Automations.Count))" White
+  Show-Line "  [4] Projects ($($groups.Projects.Count))   [5] Agent tasks ($($groups.'Agent tasks'.Count))" White
+  Show-Line $divider DarkGray
+  Show-Line "  $key ($($items.Count))  $filter" Cyan
+  if(!$items.Count){Show-Line '  No entries.'}
+  for($i=$page*$limit;$i -lt [Math]::Min($items.Count,($page+1)*$limit);$i++){
+   Show-Line ('  {0,3}  {1}' -f ($i+1),$items[$i]) White
+  }
+  if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
+  Show-Line $divider DarkGray
+  $answer=Read-Host '  [N] Next   [P] Prev   [S] Search   [Enter] Back   [Q] Quit'
+  if(!$answer){return}
+  if($answer -eq 'q'){$navigation.Quit=$true;return}
+  if($answer -match '^[1-5]$'){$tab=[int]$answer-1;$page=0;$filter=''}
+  if($answer -eq 'n' -and $page+1 -lt $pages){$page++}
+  if($answer -eq 'p' -and $page){$page--}
+  if($answer -eq 's'){$filter=Get-DisplayName (Read-Host '  Search this section (Enter clears)');$page=0}
+ }
+}
+
+function Show-ResetBreakdown([long]$Recoverable){
+ Show-Line ('  {0,-40}{1,26}' -f 'Space you can free',"Up to $(Format-Size $Recoverable)") Green
+ Show-Line $divider DarkGray
+ if(!$totals.Count){Show-Line '  Nothing to reset.';return}
+ $maxSize=[long]1
+ foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
+ foreach($k in ($totals.Keys | Sort-Object {$totals[$_]} -Descending)){
+  $n=[int][math]::Ceiling(16*$totals[$k]/$maxSize)
+  $bar=('#'*$n)+('.'*(16-$n))
+  Show-Line ('  {0,-35}  {1}  {2,11}' -f $k,$bar,(Format-Size $totals[$k])) White
+ }
+}
 function Show-SpaceSummary([long]$Used,[long]$Recoverable){
- $rule=$divider
- $width=16
- $usedBar=if($Used){'#'*$width}else{'.'*$width}
- $n=if($Used){[math]::Min($width,[int][math]::Round($width*$Recoverable/$Used))}else{0}
- $freeBar=('#'*$n)+('.'*($width-$n))
- Show-Line $rule DarkGray
- Show-Line ('  {0,-23}  {1}  {2,23}' -f 'Space used',$usedBar,(Format-Size $Used)) White
- Show-Line ('  {0,-23}  {1}  {2,23}' -f 'Free without backup',$freeBar,"Up to $(Format-Size $Recoverable)") Green
- Show-Line $rule DarkGray
+ Show-Line $divider DarkGray
+ Show-Line ('  {0,-40}{1,26}' -f 'Space used by Codex',(Format-Size $Used)) White
+ Show-ResetBreakdown $Recoverable
  if($state.Unsafe){Show-Line '  Incomplete scan. Reset blocked.' Yellow}
  elseif($state.Partial){Show-Line '  Some folders could not be counted.' Yellow}
+ Show-Line $divider DarkGray
 }
+
 
 function Suspend-QuickEdit {
  # Legacy console selection can suspend all output until Esc or Enter.
@@ -883,6 +1099,7 @@ public static extern bool SetConsoleMode(System.IntPtr h, int mode);
  }catch{} # Some hosts have no Win32 console.
 }
 $progressTimer=[Diagnostics.Stopwatch]::StartNew()
+if($Mode -eq 'chats'){Show-LocalCatalog;return}
 if($Mode -eq 'menu'){
  $entry=$MyInvocation.MyCommand.ScriptBlock
  $consoleState=Suspend-QuickEdit
@@ -894,11 +1111,17 @@ if($Mode -eq 'menu'){
     & $entry -Mode dry-run -Plain:$Plain -Interactive
     $previewOK=$true
    }catch{Show-Line "  Preview failed. $($_.Exception.Message)" Yellow}
-   if($previewOK){Show-Line '  [1] Dry run      [2] Full reset      [3] Restore      [Q] Quit' Cyan}
-   else{Show-Line '  [R] Retry      [3] Restore      [Q] Quit' Cyan}
+   if($previewOK){Show-Line '  [1] Dry run  [2] Full reset  [3] Restore  [4] My chats  [Q] Quit' Cyan}
+   else{Show-Line '  [R] Retry      [3] Restore      [4] My chats      [Q] Quit' Cyan}
    Show-Line $divider DarkGray
    $choice=Read-Host '  Choose'
    if($null -eq $choice -or $choice -eq 'q'){return}
+   if($choice -eq '4'){
+    $navigation=@{Quit=$false}
+    Show-LocalCatalog $navigation
+    if($navigation.Quit){return}
+    continue
+   }
    if($choice -notin '1','2','3' -or (!$previewOK -and $choice -ne '3')){continue}
    try{
     if($choice -ne '1' -and (Test-Open)){
@@ -947,6 +1170,7 @@ if($Mode -eq 'database'){
  Show-Line '  Compacting and checking diagnostic logs...' Cyan
  $null=Assert-Profile $snapshot compact
  Show-Line '  Diagnostic logs compacted and verified.' Green
+ if($backup){Show-BackupResult $script:lastBackup}
  return
 }
 if($Mode -eq 'paths'){
@@ -1082,7 +1306,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($reset){
     # WAL files are managed exclusively by SQLite, never backed up or removed individually.
     if($Kind -eq 'home' -and $sub -cmatch '^(.+)-(shm|wal)$' -and $Matches[1].Replace('\','/') -cin $profiles.Keys){
-     if($Matches[2] -eq 'wal'){$state.WalBytes+=$n;$totals['Databases and app data']+=$n}
+     if($Matches[2] -eq 'wal'){$state.WalBytes+=$n;$totals['Databases and app data (.codex)']+=$n}
      continue
     }
     if(Test-Target $f.FullName $true $scanDirs){
@@ -1090,16 +1314,16 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
      if($Kind -eq 'home' -and (Get-DatabaseName $f.FullName)){$dbTargets[$f.FullName]=$f}
      if($Kind -eq 'home' -and $sub -in '.codex-global-state.json','.codex-global-state.json.bak'){$jsonTargets[$f.FullName]=$f}
      $label=switch($key){
-      'Local Codex chats' {'Chats and archives'}
-      'Archived local chats' {'Chats and archives'}
-      'Chat work' {'Chat work and outputs'}
-      'Chat outputs' {'Chat work and outputs'}
+      'Local Codex chats' {'Chats (sessions, archived_sessions)'}
+      'Archived local chats' {'Chats (sessions, archived_sessions)'}
+      'Chat work' {'Work and outputs (Documents\Codex)'}
+      'Chat outputs' {'Work and outputs (Documents\Codex)'}
       'Pasted images' {'Pasted images (Temp)'}
       'Browser cache' {'Cache and logs'}
       'Code cache' {'Cache and logs'}
       'Desktop logs' {'Cache and logs'}
       default {
-       if($Kind -eq 'home' -and $first -in 'cache','log'){'Cache and logs'}else{'Databases and app data'}
+       if($Kind -eq 'home' -and $first -in 'cache','log'){'Cache and logs'}else{'Databases and app data (.codex)'}
       }
      }
      $totals[$label]+=$n
@@ -1130,7 +1354,7 @@ if($reset){
  if($summary){Show-Line ('  {0,-30}{1,36}' -f 'CODEX CLEANER',(Get-DesktopLabel)) Cyan}
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write('  Scanning local files...')}
  if($summary){
-  foreach($folder in $vault,"$env:USERPROFILE\.cache\codex-runtimes","$env:LOCALAPPDATA\OpenAI\Codex"){
+  foreach($folder in "$env:USERPROFILE\.cache\codex-runtimes","$env:LOCALAPPDATA\OpenAI\Codex"){
    $state.Kept+=Measure-KeptFolder $folder
   }
  }
@@ -1151,7 +1375,6 @@ if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
  $stateTargets=$dbTargets+$jsonTargets
- $rule=$divider
  $bytes=$state.WalBytes;$backupBytes=$state.WalBytes;$hasAuth=$false
  foreach($f in $plan){
   $bytes+=$f.Length
@@ -1164,30 +1387,21 @@ if($reset){
  if($simulate){Show-Line '  DRY RUN   /   REVIEW CHANGES               No files will change' Cyan}
  elseif(!$dry){Show-Line '  FULL RESET   /   REVIEW CHANGES' Yellow}
  else{Show-Line '  FULL RESET   /   PREVIEW' Cyan}
- Show-Line $rule DarkGray
- $maxSize=[long]1
- foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
- foreach($k in ($totals.Keys | Sort-Object {$totals[$_]} -Descending)){
-  $n=[int][math]::Ceiling(16*$totals[$k]/$maxSize)
-  $bar=('#'*$n)+('.'*(16-$n))
-  Show-Line ('  {0,-23}  {1}  {2,23}' -f $k,$bar,(Format-Size $totals[$k])) White
- }
- Show-Line $rule DarkGray
- if($bytes -gt 0){
-  if($backupBytes -gt 0){
-   $net=$bytes-$backupBytes
-   $gain=if($net -lt 0.01*$bytes){'Little space freed'}else{"Free up to $(Format-Size $net)"}
-   Show-Line ('  {0,-19}{1,-25}{2,22}' -f 'Local backup',$gain,"~$(Format-Size $backupBytes) backup")
-  }
-  Show-Line ('  {0,-19}{1,-25}{2,22}' -f 'No backup',"Free up to $(Format-Size $bytes)",'Permanent') White
- }else{Show-Line '  Nothing to reset.'}
  Show-Line $divider DarkGray
- Show-Line '  [-] Clear  Chats, archives and work + outputs in Documents\Codex' Yellow
- Show-Line '  [+] Keep   Projects, settings, automations and DB structure' Green
- if(!$dry){
-  Show-Line "             $($plan.Count-$stateTargets.Count) files to remove, $($stateTargets.Count) to edit. Git repos stay."
+ Show-ResetBreakdown $bytes
+ if($plan.Count){
+  Show-Line $divider DarkGray
+  Show-Line '  A full reset removes local chats, archives and pasted images.' White
+  Show-Line '  It deletes chat work and outputs under Documents\Codex.' White
+  Show-Line '  It clears cache, logs and history and keeps the database tables.' White
+  Show-Line '  Project names, settings, schedules and Git repos stay.' White
+  Show-AutomationWarning
+  if($hasAuth){
+   Show-Line '  Your sign-in file (auth.json) is deleted without a backup.' Yellow
+   Show-Line '  You may need to sign in again.' Yellow
+  }
  }
- if($hasAuth){Show-Line '  [!] Reset deletes auth.json without backup. You may sign out.' Yellow}
+
  if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
 
  if($dry){
@@ -1196,7 +1410,7 @@ if($reset){
   Show-Line '  Preview complete. No files changed. No backup created.' Green
   return
  }
- if(!$plan.Count){Show-Line '  Nothing to reset.';return}
+ if(!$plan.Count){return}
  if($open -and $Interactive){return}
  if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 }else{
@@ -1258,22 +1472,21 @@ if($Mode -in 'clean','reset','simulate'){
  $backup=$false
  if($backupItems.Count){
   Show-BackupInfo
-  $answer=Read-Host "  Back up $($backupItems.Count) files? [Y/n]    [Q] Cancel"
+  $answer=Read-Host '  Back up files first? [Y/n]    [Q] Cancel'
   if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
   $backup=$answer -notin 'n','no'
  }
  if(!$backup){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
- if(!$reset -and $backup){Show-Line '  A same-drive backup uses roughly the space you recover.' Yellow}
  $word=if($reset){'RESET'}else{'DELETE'}
  $action=if($backup){'Back up first, then reset'}else{'Permanently delete'}
  if(!$reset -and $backup){$action='Back up first, then delete'}
- if($reset -and !$backup){$action='Reset without backup -'}
+ if($reset -and !$backup){$action='Reset without backup'}
  if($reset){
   Show-Line $divider DarkGray
   if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
   else{Show-Line '  FULL RESET   /   This will change your files.' Yellow}
  }
- if((Read-Host "  $action ($($plan.Count) items)? Type $word") -cne $word){Show-Line '  Cancelled.';return}
+ if((Read-Host "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
  if($simulate){Show-ResetSimulation;return}
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
@@ -1319,3 +1532,4 @@ foreach($f in $plan){
 if($stateTargets.Count){Show-Line "  Cleared history in $($stateTargets.Count) files. Kept projects and settings." Green}
 Show-Line "  Removed $removed files / $(Format-Size $bytes). Skipped $($plan.Count-$removed-$stateTargets.Count)." Green
 if(($removed+$stateTargets.Count) -ne $plan.Count){exit 2}
+if($Mode -in 'clean','reset' -and $backup){Show-BackupResult $script:lastBackup}
