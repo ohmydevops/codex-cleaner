@@ -140,6 +140,16 @@ foreach($label in 'Page 2 of 2','Chats (13)','Renamed chat','Archived (1)','Exam
 if($persian -notin $global:windowRows.Name -or ($global:windowRows.Name -join ' ') -match 'secret-example'){throw 'Window lost Unicode or exposed private data'}
 if($list -match 'secret-example|Type RESET|Example 1\r?\n' -or ($list -split 'CODEX CLEANER').Length -ne 3 -or (Get-FileHash $index).Hash -ne $hash){throw 'Catalog exposed content, changed files or failed to return'}
 if((Test-Menu @('4','q')) -notmatch 'MY CHATS'){throw 'Cannot quit catalog'}
+$extraTasks=foreach($n in 2..5){
+ $path=Join-Path $env:CODEX_HOME "automations\sample$n\automation.toml"
+ $null=New-Item -ItemType File -Path $path -Force
+ [IO.File]::WriteAllLines($path,@(('name = "Sample '+$n+'"'),'status = "PAUSED"','prompt = "secret-example"'))
+ $path
+}
+$examples=Test-Menu @('1','q','q')
+$sample=@([regex]::Matches($examples,'    - (Check access|Sample \d)') | ForEach-Object {$_.Value})
+if($examples -notmatch 'Local automations: 5' -or $examples -match 'secret-example' -or $sample.Count -ne 3 -or @($sample | Sort-Object -Unique).Count -ne 3){throw 'Expected three distinct task names'}
+Remove-Item -LiteralPath $extraTasks
 Remove-Item -LiteralPath $archive,$index,$task
 
 $result=Test-Menu @('2','q')
@@ -148,9 +158,9 @@ $global:prompts=@()
 $trial=Test-Menu @('1','','RESET','q')
 if($trial -match 'scheduled task'){throw 'Unexpected automation warning'}
 if($trial -match 'Checking files before reset|Real reset blocked' -or $trial -notmatch 'Close Codex and its CLI before a real reset'){throw 'Unexpected live file checks during rehearsal'}
-if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would back up and verify .*files \('){throw 'Unexpected backup details in rehearsal'}
+if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would back up and size-check .*files \('){throw 'Unexpected backup details in rehearsal'}
 if($trial -notmatch 'Potential savings after backup removal.*Up to'){throw 'Missing estimate after backup removal'}
-if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and verify' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
+if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and size-check' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
 if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false
 $global:prompts=@()
@@ -162,7 +172,7 @@ $review=Test-Menu @('2','n','','q')
 if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
 foreach($screen in $trial,$review){
  $details=($screen -split 'REVIEW CHANGES')[-1]
- if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset only targets local Codex data' -or $details -notmatch 'Project names, settings and schedules' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
+ if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset only targets local Codex data' -or $details -notmatch 'Project names and settings stay' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
  if(!$details.Contains('work and outputs folders under Documents\Codex') -or $details -notmatch 'Projects left there may be deleted' -or $details -notmatch 'Move any projects' -or $details -match 'Git repos'){throw 'Check the project warning before reset'}
  if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
 }
@@ -261,6 +271,17 @@ if([IO.File]::ReadAllText($cfg) -ne 'saved'){throw 'Config changed in reset'}
 [IO.File]::WriteAllText($db,'new')
 # Legacy login records must be skipped without changing the slots of other files.
 $legacy=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest))
+if((Test-Path (Join-Path $set.FullName manifest.sha256)) -or $legacy.Version -ne 3 -or $legacy.Files[0].File -ne '0.bin' -or $legacy.Files[0].Hash){throw 'Wrong backup format'}
+$newCopy=Join-Path $set.FullName '0.bin'
+$originalCopy=[IO.File]::ReadAllBytes($newCopy)
+[IO.File]::WriteAllBytes($newCopy,[byte[]]::new($originalCopy.Length+1))
+try{& $tool restore -Plain;throw 'Accepted truncated backup'}catch{if($_.Exception.Message -notlike '*damaged backup*'){throw}}
+[IO.File]::WriteAllBytes($newCopy,$originalCopy)
+$legacy.Version=2
+foreach($entry in $legacy.Files){
+ $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $set.FullName $entry.File))))
+ $entry | Add-Member -NotePropertyName Hash -NotePropertyValue $hash
+}
 $skipped=@(foreach($name in (@('auth.json')+$protected)){[pscustomobject]@{Path="$root\.codex\$name";Hash='omitted'}})
 $legacy.Files=$skipped+@($legacy.Files)
 for($index=$legacy.Files.Count-1;$index -ge $skipped.Count;$index--){
@@ -272,7 +293,8 @@ $digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().Comput
 [IO.File]::WriteAllText($auth,'new-login')
 
 $global:answer='RESTORE'
-& $tool restore -Plain
+$restore=& $tool restore -Plain 6>&1 | Out-String
+if($restore -notmatch 'will overwrite .* without a backup' -or $restore -match 'Back up every file'){throw 'Missing overwrite warning'}
 Assert-LoginFiles
 if([IO.File]::ReadAllText($auth) -ne 'new-login'){throw 'Restore replaced the login file'}
 if(!(Test-Path $work) -or !(Test-Path $output)){throw 'Missing restored chat files'}
@@ -284,7 +306,7 @@ $original=[IO.File]::ReadAllText($manifest)
 [IO.File]::WriteAllText($manifest,'{}')
 try{& $tool restore -Plain;throw 'Accepted broken manifest'}catch{if($_.Exception.Message -notlike '*incompatible backup*'){throw}}
 [IO.File]::WriteAllText($manifest,$original)
-[IO.File]::WriteAllText((Join-Path $latest.FullName '0.bin'),'damaged')
+[IO.File]::WriteAllText((Join-Path $latest.FullName "$($skipped.Count).bin"),'damaged')
 try{& $tool restore -Plain;throw 'Accepted broken file'}catch{if($_.Exception.Message -notlike '*damaged backup*'){throw}}
 if([IO.File]::ReadAllText($db) -ne 'saved'){throw 'Changed DB on failed restore'}
 $before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count

@@ -24,7 +24,7 @@ if ($Mode -eq 'help') {
   check   Verify local storage and SQLite compatibility
   database  Compact diagnostic logs with an optional backup
   reset   Reset local Codex data after a separate confirmation
-  restore Verify a backup and restore its original paths
+  restore Review and overwrite original paths without a second backup
   -NoWeb      Skip browser cache
   -NoCode     Skip compiled browser code cache
   -NoLogs     Skip desktop logs
@@ -83,7 +83,8 @@ function Test-ChatFile([string]$Path){
  foreach($a in $activePaths){if($a -and ($a+'\').StartsWith($folder,[StringComparison]::OrdinalIgnoreCase)){return $false}}
  return $true
 }
-$groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','memories')
+$groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','memories','automations')
+$taskPattern='^automations\\[^\\]+\\automation\.toml$'
 # Only a confirmed full reset may remove the primary login file. Never back it up or restore it.
 $loginPath=Join-Path $base 'auth.json'
 $protectedFilePattern='^(cap_sid|installation_id|\.?(auth|credentials|oauth|tokens?|access_token|refresh_token|id_token|api_key)(\..+)?)$'
@@ -109,6 +110,7 @@ function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
  if($env:TEMP -and [IO.Path]::GetDirectoryName($Path) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')){return [IO.Path]::GetFileName($Path) -match '^codex-clipboard-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.png$'}
  if($Full -and $base -eq $defaultHome -and $Path.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase)){
   $rel=$Path.Substring($base.Length+1)
+  if($rel -match $taskPattern){return $true}
   if($rel -match '\.(sqlite|db)($|-)'){return ($rel.Replace('\','/') -cin $profiles.Keys)}
   if($rel -match '^(sessions|archived_sessions)\\'){return $rel -match '^(sessions\\\d{4}\\\d{2}\\\d{2}|archived_sessions)\\rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-[a-f0-9-]{36}\.jsonl(\.zst)?$'}
 
@@ -347,6 +349,8 @@ function Read-Database([string]$Path,[string]$Name){
  try{
   Assert-Schema $db $Name
   if($Action -ne 'check' -and $db.Query('PRAGMA quick_check') -cne 'ok'){throw "Damaged $Name"}
+  # For reset, read committed metadata from the verified copy, including WAL frames.
+  if($Mode -eq 'reset' -and $Action -eq 'verify'){Read-ResetMetadata $db $Name}
   if($Name -ceq 'logs_2.sqlite'){
    if($db.Query("SELECT count(*) FROM logs WHERE typeof(ts)!='integer' OR ts<=0 OR ts>CAST(strftime('%s','now') AS INTEGER)+86400") -ne '0'){throw 'Unexpected log timestamps'}
    return @{
@@ -395,7 +399,20 @@ function Clear-DatabaseCopy([string]$Path,[string]$Name){
   $appId=$db.Query('PRAGMA application_id')
   if($journal -cnotin 'wal','delete' -or $db.Query('PRAGMA journal_mode=DELETE') -cne 'delete'){throw "Unsupported journal in $Name"}
   $tables=$db.Query("SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_master WHERE type='table' ORDER BY name='queued_thread_revisions',name)").Split(',')
-  $keep=@('_sqlx_migrations','codex_schema_migrations','automations','settings','local_app_server_feature_enablement','projects','project_roots','thread_sections','remote_control_enrollments')
+  $keep=@('_sqlx_migrations','codex_schema_migrations','settings','local_app_server_feature_enablement','projects','project_roots','thread_sections','remote_control_enrollments')
+  if(!$deleteTasks){$keep+='automations'}
+  $filters=@{}
+  if($linked.Count){
+   # Bind the ID list as data. Only chat state survives, never queues or run history.
+   $ids=ConvertTo-Json -InputObject @($linked.Keys) -Compress
+   $inList='IN (SELECT value FROM json_each(?1))'
+   $filters.threads="id $inList"
+   foreach($t in 'thread_dynamic_tools','thread_attachments','thread_read_receipts','thread_turns','thread_items','thread_history_projection_state','thread_realtime_items','local_thread_catalog','thread_timeline_ledger'){
+    $filters[$t]="thread_id $inList"
+   }
+   $filters.turns="rollout $inList"
+   $filters.facts="turn IN (SELECT id FROM turns WHERE rollout $inList)"
+  }
   $saved=@{}
   foreach($table in $tables){
    if($table -cnotmatch '^[a-zA-Z0-9_]+$'){throw "Unexpected table in $Name"}
@@ -411,7 +428,11 @@ function Clear-DatabaseCopy([string]$Path,[string]$Name){
    }
    foreach($table in $tables){
     if($table -in $keep -or $table.StartsWith('sqlite_')){continue}
-    $null=$db.Query("DELETE FROM [$table]")
+    if($filters[$table]){
+     $condition=$filters[$table]
+     $saved[$table]=$db.Scalar("SELECT count(*) FROM [$table] WHERE $condition",0,$ids)
+     $null=$db.Scalar("DELETE FROM [$table] WHERE NOT coalesce(($condition),0)",0,$ids)
+    }else{$null=$db.Query("DELETE FROM [$table]")}
    }
    if('sqlite_sequence' -in $tables){
     $null=$db.Query("DELETE FROM sqlite_sequence WHERE name NOT IN ('$($keep -join "','")')")
@@ -439,7 +460,7 @@ function Reset-LocalState {
   foreach($file in $stateTargets.Values){
    $p=$file.FullName
    $name=Get-DatabaseName $p
-   if($jsonTargets.ContainsKey($p)){$name=$file.Name}
+   if($jsonTargets.ContainsKey($p) -or $p -eq $sessionIndex){$name=$file.Name}
    if(!$name -or !(Test-Physical $p) -or !(Test-Target $p $true) -or (Test-Open)){throw 'Database unavailable. Retry with Codex closed.'}
    Assert-NoSidecars $p
    $before[$p]=Get-Digest $p
@@ -448,7 +469,14 @@ function Reset-LocalState {
    $stages[$p]=$stage
    if(!(Test-Physical $stage) -or (Get-Digest $stage) -ne $before[$p]){throw "Copy changed. $name"}
    Show-Step 'Preparing local data' $stages.Count $stateTargets.Count $p
-   if($jsonTargets.ContainsKey($p)){Clear-PreferenceCopy $stage}
+   if($p -eq $sessionIndex){
+    $lines=foreach($line in [IO.File]::ReadLines($stage)){
+     if(!$line.Trim()){continue}
+     $row=ConvertFrom-Json -InputObject $line
+     if($row.id -and $linked[[string]$row.id]){$line}
+    }
+    [IO.File]::WriteAllLines($stage,[string[]]@($lines),[Text.UTF8Encoding]::new($false))
+   }elseif($jsonTargets.ContainsKey($p)){Clear-PreferenceCopy $stage}
    else{Clear-DatabaseCopy $stage $name}
   }
   Assert-Plan
@@ -642,6 +670,11 @@ function Show-BackupResult([string]$Path){
  Show-Line '  If you no longer need this backup, you can delete this folder.'
 }
 
+function Get-FileStamp([string]$Path){
+ $item=[IO.FileInfo]::new($Path)
+ if(!$item.Exists){throw 'File missing.'}
+ return "$($item.Length)/$($item.LastWriteTimeUtc.Ticks)/$($item.CreationTimeUtc.Ticks)"
+}
 function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=0){
  if(!$Items.Count){return}
  $total=$ExtraBytes
@@ -653,42 +686,39 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  $dest=Join-Path $vault ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
  $null=New-Item -ItemType Directory -Path $dest
  $records=New-Object 'System.Collections.Generic.List[object]'
- Write-Host "  Copying and verifying $($Items.Count) files..."
+ Write-Host "  Copying and checking sizes of $($Items.Count) files..."
  foreach($f in $Items){
   $p=$f.FullName
   if($f.Name -match $protectedFilePattern -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
   $out=Join-Path $dest ("$($records.Count).bin")
   [IO.File]::Copy($p,$out,$false)
-  $digest=Get-Digest $out
-  if((Get-Digest $p) -ne $digest){throw 'Backup mismatch. No deletion started.'}
+  $size=[IO.FileInfo]::new($out).Length
+  if($size -ne $f.Length -or (Get-FileStamp $p) -ne "$($f.Length)/$($f.LastWriteTimeUtc.Ticks)/$($f.CreationTimeUtc.Ticks)"){throw 'Source changed during backup.'}
   Show-Step Backup ($records.Count+1) $Items.Count $p
-  $records.Add([ordered]@{Path=$p;Hash=$digest})
+  $records.Add([ordered]@{File="$($records.Count).bin";Path=$p;Bytes=$size})
  }
- $json=ConvertTo-Json -InputObject ([ordered]@{Version=2;Profile=$profileId;Reset=$Full;Files=$records}) -Depth 5 -Compress
- [IO.File]::WriteAllText((Join-Path $dest 'manifest.json'),$json)
- $saved=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $dest 'manifest.json')))
- if($saved.Files.Count -ne $records.Count){throw 'Backup manifest incomplete.'}
- for($j=0;$j -lt $records.Count;$j++){
-  $rec=$saved.Files[$j]
-  if($rec.Path -cne $records[$j].Path -or $rec.Hash -ne (Get-Digest (Join-Path $dest "$j.bin")) -or $rec.Hash -ne (Get-Digest $rec.Path)){throw 'Backup verification failed.'}
-  Show-Step Verified ($j+1) $records.Count $rec.Path
- }
- [IO.File]::WriteAllText((Join-Path $dest 'manifest.sha256'),(Get-Digest (Join-Path $dest 'manifest.json')))
+ # Publish only a completed manifest. No second pass over the file contents.
+ $pending=Join-Path $dest 'pending.json'
+ $json=ConvertTo-Json -InputObject ([ordered]@{Version=3;Profile=$profileId;Reset=$Full;Files=$records}) -Depth 5
+ [IO.File]::WriteAllText($pending,$json)
+ [IO.File]::Move($pending,(Join-Path $dest 'manifest.json'))
  $script:lastBackup=$dest
- if(!$Interactive){Write-Host "  Verified backup: $dest"}
+ if(!$Interactive){Write-Host "  Backup saved: $dest"}
 }
 function Restore-Snapshot {
  if(!(Test-Physical $vault)){Write-Host '  No backup directory.';return}
- $sets=@(Get-ChildItem -LiteralPath $vault -Directory | Where-Object {$_.Name -match '^\d{8}-\d{6}-[a-f0-9]{8}$' -and (Test-Physical (Join-Path $_.FullName 'manifest.json')) -and (Test-Physical (Join-Path $_.FullName 'manifest.sha256'))} | Sort-Object CreationTimeUtc -Descending)
+ $sets=@(Get-ChildItem -LiteralPath $vault -Directory | Where-Object {$_.Name -match '^\d{8}-\d{6}-[a-f0-9]{8}$' -and (Test-Physical (Join-Path $_.FullName 'manifest.json'))} | Sort-Object CreationTimeUtc -Descending)
  if(!$sets.Count){Write-Host '  No completed backups.';return}
  for($i=0;$i -lt $sets.Count;$i++){Write-Host "  [$($i+1)] $($sets[$i].Name)"}
  $choice=Read-Host '  Backup number (Enter cancels)'
  if($choice -notmatch '^[1-9]\d{0,6}$' -or [int]$choice -gt $sets.Count){return}
  $dir=$sets[[int]$choice-1].FullName
  $marker=Join-Path $dir 'manifest.sha256'
- if(!(Test-Physical $marker) -or [IO.File]::ReadAllText($marker) -ne (Get-Digest (Join-Path $dir 'manifest.json'))){throw 'Incomplete, damaged or incompatible backup.'}
- $m=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $dir 'manifest.json')))
- if($m.Version -ne 2 -or $m.Profile -cnotin $profileId,'Windows MSIX 26.1212.5555.0 | CLI 0.165.0 | SQLite v1 (10 DBs)' -or $m.Reset -isnot [bool] -or !$m.Files.Count){throw 'Invalid backup.'}
+ $manifestPath=Join-Path $dir 'manifest.json'
+ $m=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath))
+ if($m.Version -notin 2,3 -or $m.Profile -cnotin $profileId,'Windows MSIX 26.1212.5555.0 | CLI 0.165.0 | SQLite v1 (10 DBs)' -or $m.Reset -isnot [bool] -or !$m.Files.Count){throw 'Incomplete, damaged or incompatible backup.'}
+ if($m.Version -eq 2 -and (!(Test-Physical $marker) -or [IO.File]::ReadAllText($marker) -ne (Get-Digest $manifestPath))){throw 'Incomplete, damaged or incompatible backup.'}
+ $stamps=@{}
  if($m.Reset -and $custom){throw 'Custom storage paths detected. Restore manually.'}
  $prior=New-Object 'System.Collections.Generic.List[object]'
  $known=@{}
@@ -698,9 +728,14 @@ function Restore-Snapshot {
  $i=0
  foreach($file in $m.Files){
   $p=$file.Path
+  if($m.Version -eq 3 -and $file.File -cne "$i.bin"){throw 'Invalid backup file number.'}
   $src=Join-Path $dir "$i.bin";$i++
   if([IO.Path]::GetFileName($p) -match $protectedFilePattern){continue}
-  if(!(Test-Target $p $m.Reset) -or $known.ContainsKey($p) -or !(Test-Physical $src) -or (Get-Digest $src) -ne $file.Hash){throw "Invalid path or damaged backup: $p"}
+  if(!(Test-Target $p $m.Reset) -or $known.ContainsKey($p) -or !(Test-Physical $src) -or ![IO.File]::Exists($src)){throw "Invalid path or damaged backup: $p"}
+  if($m.Version -eq 2){
+   if((Get-Digest $src) -ne $file.Hash){throw "Invalid path or damaged backup: $p"}
+  }elseif($null -eq $file.Bytes -or [IO.FileInfo]::new($src).Length -ne $file.Bytes){throw "Invalid size or damaged backup: $p"}
+  $stamps[$p]=Get-FileStamp $src
   $sources[$p]=$src
   $known[$p]=$false
   $drive=[IO.Path]::GetPathRoot($p)
@@ -713,7 +748,7 @@ function Restore-Snapshot {
   }
   if(Test-Path -LiteralPath $p){
    if(!(Test-Physical $p) -or ![IO.File]::Exists($p)){throw "Unsafe destination: $p"}
-   $known[$p]=Get-Digest $p
+   $known[$p]=Get-FileStamp $p
    $prior.Add([IO.FileInfo]::new($p))
   }
  }
@@ -721,17 +756,9 @@ function Restore-Snapshot {
  $i=$files.Count
  if(!$i){Write-Host '  No files to restore.';return}
  $null=Assert-Profile $dir restore $m.Reset
- Write-Host "  Verified $i files / $dir"
- Write-Host "  Restore to original paths. $($prior.Count) current files will be replaced."
+ Write-Host "  Checked $i backup files / $dir"
+ Write-Host "  RESTORE will overwrite $($prior.Count) existing files without a backup."
  Write-Host '  Other files stay in place. If interrupted, restore can be partial.'
- $savePrior=$false
- if($prior.Count){
-  Show-BackupInfo
-  $answer=Read-Host '  Back up every file being replaced? [Y/n] (N skips backup, Q cancels)'
-  if($answer -notin '','y','yes','n','no'){return}
-  $savePrior=$answer -notin 'n','no'
-  if(!$savePrior){Write-Host '  No backup. Replaced files cannot be recovered by this tool.'}
- }
  $confirm=Read-Host '  Type RESTORE to continue or V to view destination paths'
  if($confirm -eq 'v'){
   foreach($file in $files){
@@ -743,40 +770,39 @@ function Restore-Snapshot {
  if($confirm -cne 'RESTORE'){return}
  if(Test-Open){throw 'Close Codex first.'}
  foreach($entry in $prior){
-  if((Get-Digest $entry.FullName) -ne $known[$entry.FullName]){throw 'Destination changed.'}
+  if((Get-FileStamp $entry.FullName) -ne $known[$entry.FullName]){throw 'Destination changed.'}
  }
  $null=Assert-Profile $dir settle $m.Reset
  foreach($entry in $prior){
-  if($settled[$entry.FullName]){$entry.Refresh();$known[$entry.FullName]=Get-Digest $entry.FullName}
+  if($settled[$entry.FullName]){$entry.Refresh();$known[$entry.FullName]=Get-FileStamp $entry.FullName}
  }
  foreach($drive in $otherDrives.Keys){Assert-Space $otherDrives[$drive].Bytes $otherDrives[$drive].Count "Restore on $drive" $drive}
- if($savePrior){Save-Snapshot $prior $m.Reset $restoreBytes $i}
- elseif($restoreBytes){Assert-Space $restoreBytes $i 'Restore working space'}
+ if($restoreBytes){Assert-Space $restoreBytes $i 'Restore working space'}
  $null=Assert-Profile $dir final $m.Reset
- foreach($file in $files){if((Get-Digest $sources[$file.Path]) -ne $file.Hash){throw "Backup changed."}}
  if(Test-Open){throw 'Close Codex first.'}
 
  $i=0
  foreach($file in $files){
   $p=$file.Path
+  if(!(Test-Physical $sources[$p]) -or (Get-FileStamp $sources[$p]) -ne $stamps[$p]){throw 'Backup changed.'}
+  if(!(Test-Target $p $m.Reset)){throw "Destination changed: $p"}
   $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p))
   if(!(Test-Target $p $m.Reset)){throw "Destination changed: $p"}
   $stage=Join-Path ([IO.Path]::GetDirectoryName($p)) ([IO.Path]::GetRandomFileName())
   try{
    [IO.File]::Copy($sources[$p],$stage,$false)
-   if((Get-Digest $stage) -ne $file.Hash){throw "Invalid staged copy: $p"}
+   if([IO.FileInfo]::new($stage).Length -ne [IO.FileInfo]::new($sources[$p]).Length -or (Get-FileStamp $sources[$p]) -ne $stamps[$p] -or ($m.Version -eq 2 -and (Get-Digest $stage) -ne $file.Hash)){throw "Invalid staged copy: $p"}
    if(Get-DatabaseName $p){Assert-NoSidecars $p}
    if($known[$p]){
-    if(!(Test-Physical $p) -or (Get-Digest $p) -ne $known[$p]){throw "Destination changed: $p"}
-    [IO.File]::Replace($stage,$p,($stage+'.old'));[IO.File]::Delete($stage+'.old')}
+    if(!(Test-Physical $p) -or (Get-FileStamp $p) -ne $known[$p]){throw "Destination changed: $p"}
+    Initialize-WindowsSQLite
+    [CodexCleaner.WindowsSQLiteV3]::ReplaceDatabase($stage,$p)}
    else{[IO.File]::Move($stage,$p)}
   }finally{if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
-  if((Get-Digest $p) -ne $file.Hash){throw "Restore incomplete: $p"}
   $i++
   Show-Step Restored $i $files.Count $p
  }
- Write-Host "  Restored and verified $i files."
- if($savePrior){Show-BackupResult $script:lastBackup}
+ Write-Host "  Restored $i files."
 }
 function Get-ResetWorkingBytes {
  $total=0L
@@ -799,12 +825,10 @@ function Show-ResetSimulation {
  }catch{Show-Line "  [!] $($_.Exception.Message)" Yellow}
  if($backup){
   $unit=if($backupItems.Count -eq 1){'file'}else{'files'}
-  Show-Line "  Would back up and verify $($backupItems.Count) $unit."
+  Show-Line "  Would back up and size-check $($backupItems.Count) $unit."
   if($Interactive -and ![Console]::IsOutputRedirected){
-   foreach($label in 'Would back up','Would verify'){
-    $i=0
-    foreach($item in $backupItems){$i++;Show-Step $label $i $backupItems.Count $item.FullName}
-   }
+   $i=0
+   foreach($item in $backupItems){$i++;Show-Step 'Would back up' $i $backupItems.Count $item.FullName}
   }
  }
  if($stateTargets.Count){
@@ -876,7 +900,7 @@ function Measure-KeptFolder([string]$Path) {
  return $size
 }
 
-# Read only the metadata needed for the list and the reset warning.
+# Read only the metadata needed for the list and the reset choice.
 function Read-LocalTasks {
  $root=Join-Path $base 'automations'
  if(!(Test-Path -LiteralPath $root -ErrorAction Stop)){return}
@@ -887,7 +911,17 @@ function Read-LocalTasks {
   if(![IO.File]::Exists($path)){continue}
   if(!(Test-Physical $path)){throw 'Linked definition'}
   $fields=@{id=$folder.Name}
+  $delimiter=$null
   foreach($line in [IO.File]::ReadLines($path)){
+   # Ignore multiline prompt bodies, including lines resembling task metadata.
+   if($delimiter){
+    if($line.Contains($delimiter)){$delimiter=$null}
+    continue
+   }
+   if($line -match '^\s*[\w-]+\s*=\s*("{3}|''{3})'){
+    if(!$line.Substring($Matches[0].Length).Contains($Matches[1])){$delimiter=$Matches[1]}
+    continue
+   }
    if($line -match '^\s*(id|name|status|rrule|target_thread_id)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$'){
     $fields[$Matches[1]]=[regex]::Unescape($Matches[2])
    }elseif($line -match '^\s*(id|name|status|rrule|target_thread_id)\s*=\s*''([^'']*)'''){
@@ -897,21 +931,81 @@ function Read-LocalTasks {
   [pscustomobject]$fields
  }
 }
-function Show-AutomationWarning {
- try{
-  $targets=@{}
-  foreach($task in (Read-LocalTasks)){
-   if($task.target_thread_id){$targets[$task.target_thread_id]=$true}
+function Add-ResetTask($Task){
+ $id=[string]$Task.id
+ if(!$id){throw 'Missing automation ID. Check local definitions.'}
+ if(!$tasks.ContainsKey($id) -or $Task.name){$tasks[$id]=$Task}
+ if($Task.target_thread_id){$linked[[string]$Task.target_thread_id]=$true}
+}
+function Read-ResetMetadata($Db,[string]$Name){
+ if($Name -in 'sqlite/codex.db','sqlite/codex-dev.db'){
+  $rows=$Db.Query("SELECT json_group_array(json_object('id',id,'name',name,'target_thread_id',target_thread_id)) FROM automations")
+  foreach($task in (ConvertFrom-Json -InputObject $rows)){Add-ResetTask $task}
+ }elseif($Name -eq 'state_5.sqlite'){
+  # title may contain a private first prompt. Only show explicit names.
+  $rows=$Db.Query("SELECT json_group_array(json_object('id',id,'name',name,'cwd',cwd)) FROM threads")
+  foreach($row in (ConvertFrom-Json -InputObject $rows)){$chatInfo[$row.id]=$row}
+ }
+}
+function Show-ResetTasks {
+ $names=@{}
+ if($linked.Count -and [IO.File]::Exists($sessionIndex) -and (Test-Physical $sessionIndex)){
+  foreach($line in [IO.File]::ReadLines($sessionIndex)){
+   try{$row=ConvertFrom-Json -InputObject $line
+    if($row.id -and $linked[$row.id]){$names[$row.id]=$row.thread_name}
+   }catch{continue}
   }
-  if(!$targets.Count){return}
-  foreach($item in $plan){
-   if($item.Name -match '^rollout-.*-([a-f0-9-]{36})\.jsonl(\.zst)?$' -and $targets.ContainsKey($Matches[1])){
-    Show-Line '  A scheduled task uses a chat this reset would delete.' Yellow
-    Show-Line '  Its schedule stays, but the task may stop running.' Yellow
-    return
+ }
+ Show-Line "  Local automations: $($tasks.Count)" Cyan
+ $display=$null
+ try{
+  if(!$Plain -and ![Console]::IsOutputRedirected -and !$env:WT_SESSION -and $Host.Name -eq 'ConsoleHost'){
+   try{Initialize-CatalogDisplay
+    if('CodexCleaner.CatalogDisplay' -as [type]){$display=[CodexCleaner.CatalogDisplay]::new()}
+   }catch{}
+  }
+  foreach($task in ($tasks.Values | Get-Random -Count 3)){
+   $name=if($task.name){$task.name}else{$task.id}
+   Show-Line "    - $(Format-CatalogText (Get-DisplayName $name) $display)" White
+   $id=[string]$task.target_thread_id
+   if($id){
+    $title=$chatInfo[$id].name
+    if(!$title){$title=$names[$id]}
+    if(!$title){$title='ID '+$id.Substring(0,[Math]::Min(8,$id.Length))}
+    Show-Line "      Chat: $(Format-CatalogText (Get-DisplayName $title) $display)"
    }
   }
- }catch{Show-Line '  Could not check which scheduled tasks depend on chats.' Yellow}
+ }finally{if($display){$display.Dispose()}}
+}
+function Protect-TaskFiles {
+ $folders=@{}
+ foreach($id in $linked.Keys){
+  $cwd=([string]$chatInfo[$id].cwd -replace '^\\\\\?\\','').TrimEnd('\')
+  if($cwd){$folders[$cwd]=$true}
+ }
+ $found=@{}
+ for($i=$plan.Count-1;$i -ge 0;$i--){
+  $f=$plan[$i]
+  $path=$f.FullName
+  $label=$null
+  if($path.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase)){
+   $rel=$path.Substring($databasePrefix.Length)
+   if($rel -match $taskPattern){$label='Automations'}
+   elseif($rel -match '^(sessions|archived_sessions)\\.*-([a-f0-9-]{36})\.jsonl(\.zst)?$' -and $linked[$Matches[2]]){
+    $found[$Matches[2]]=$true
+    $label='Chats (sessions, archived_sessions)'
+   }elseif($path -eq $sessionIndex -and $linked.Count){$stateTargets[$path]=$f}
+  }elseif($path.StartsWith($chatRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
+   $parts=$path.Substring($chatRoot.Length+1).Split('\')
+   if($folders["$chatRoot\$($parts[0])\$($parts[1])"]){$label='Work and outputs (Documents\Codex)'}
+  }
+  if($label){
+   $totals[$label]-=$f.Length
+   if(!$totals[$label]){$totals.Remove($label)}
+   $plan.RemoveAt($i)
+  }
+ }
+ if($found.Count -lt $linked.Count){Show-Line "  Missing local chats: $($linked.Count-$found.Count). Reset cannot recover them." Yellow}
 }
 
 function Get-DisplayName([string]$Text){
@@ -1364,6 +1458,11 @@ $largest=New-Object 'System.Collections.Generic.List[object]'
 $dbTargets=@{}
 $jsonTargets=@{}
 $stateTargets=@{}
+$tasks=@{}
+$linked=@{}
+$chatInfo=@{}
+$deleteTasks=$false
+$sessionIndex=Join-Path $base 'session_index.jsonl'
 $summary=$Mode -eq 'dry-run' -and $Interactive
 $state=@{Kept=0L;Partial=$false;WalBytes=0L;Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false}
 $selected=@{'Browser cache'=!$NoWeb;'Code cache'=!$NoCode;'Desktop logs'=!$NoLogs;'Pasted images'=[bool]$Clipboard}
@@ -1431,6 +1530,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($Kind -eq 'home'){
     $first=$sub.Split('\')[0]
     $key=switch($first){
+     'automations' {'Automations'}
      'sessions' {'Local Codex chats'}
      'archived_sessions' {'Archived local chats'}
      'worktrees' {'Git worktrees'}
@@ -1468,11 +1568,13 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
      if($Matches[2] -eq 'wal'){$state.WalBytes+=$n;$totals['Databases and app data (.codex)']+=$n}
      continue
     }
+    if($Kind -eq 'home' -and $first -eq 'automations' -and $sub -notmatch $taskPattern){continue}
     if(Test-Target $f.FullName $true $scanDirs){
      $plan.Add($f)
      if($Kind -eq 'home' -and (Get-DatabaseName $f.FullName)){$dbTargets[$f.FullName]=$f}
      if($Kind -eq 'home' -and $sub -in '.codex-global-state.json','.codex-global-state.json.bak'){$jsonTargets[$f.FullName]=$f}
      $label=switch($key){
+      'Automations' {'Automations'}
       'Local Codex chats' {'Chats (sessions, archived_sessions)'}
       'Archived local chats' {'Chats (sessions, archived_sessions)'}
       'Chat work' {'Work and outputs (Documents\Codex)'}
@@ -1537,6 +1639,38 @@ if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
  $stateTargets=$dbTargets+$jsonTargets
+ if(!$summary -and !$custom -and !$open){
+  foreach($task in (Read-LocalTasks)){Add-ResetTask $task}
+  if($Mode -eq 'reset'){
+   if($Interactive){Show-Line '  Checking files before reset...' Cyan}
+   Assert-Plan
+   $null=Assert-Profile '-' verify
+  }else{
+   foreach($name in 'sqlite/codex.db','sqlite/codex-dev.db','state_5.sqlite'){
+    $path=Join-Path $base $name
+    if(!$dbTargets.ContainsKey($path)){continue}
+    try{
+     Initialize-WindowsSQLite
+     $live=[IO.File]::Exists("$path-wal")
+     if($live -and (!(Test-Physical "$path-wal") -or !(Test-Physical "$path-shm"))){throw 'Unavailable WAL'}
+     $db=[CodexCleaner.WindowsSQLiteV3]::new($path,$false,$live)
+     try{Read-ResetMetadata $db $name}finally{$db.Dispose()}
+    }catch{Show-Line "  Preview cannot read all local metadata in $name." Yellow}
+   }
+  }
+  if($tasks.Count){
+   if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
+   Show-ResetTasks
+   if(!$dry){
+    Show-Line '  [K] Keep all automations and their linked chats' White
+    Show-Line '  [D] Delete all automations and their linked chats' Yellow
+    $choice=Read-Host '  Automations [K/d]    [Q] Cancel'
+    if($choice -notin '','k','d'){Show-Line '  Cancelled.';return}
+    $deleteTasks=$choice -eq 'd'
+   }
+   if($deleteTasks){$linked.Clear()}else{Protect-TaskFiles}
+  }
+ }
  $bytes=$state.WalBytes;$backupBytes=$state.WalBytes;$hasAuth=$false
  foreach($f in $plan){
   $bytes+=$f.Length
@@ -1556,12 +1690,15 @@ if($reset){
   Show-Line '  A full reset only targets local Codex data.' White
   Show-Line '  It removes chats, archives, pasted images, cache and logs.' White
   Show-Line '  It clears history and keeps the database tables.' White
-  Show-Line '  Project names, settings and schedules stay.' White
+  Show-Line '  Project names and settings stay.' White
+  if($tasks.Count){
+   if($deleteTasks){Show-Line '  Delete all automations, linked chats and run history.' Yellow}
+   else{Show-Line '  Keep automations and linked chats. Clear run history.' Cyan}
+  }
   Show-Line $divider DarkGray
   Show-Line '  Check the work and outputs folders under Documents\Codex.' Yellow
   Show-Line '  Projects left there may be deleted along with chat files.' Yellow
   Show-Line '  Move any projects you want to keep before resetting.' Yellow
-  Show-AutomationWarning
   if($hasAuth){
    Show-Line '  Your sign-in file (auth.json) is deleted without a backup.' Yellow
    Show-Line '  You may need to sign in again.' Yellow
@@ -1628,8 +1765,7 @@ if($simulate -and (Test-Open)){
    if($state.PendingWal){Show-Line '  Full WAL verification runs only during real reset.' Yellow}
   }
   catch{Show-Line "  [!] Real reset blocked. $($_.Exception.Message)" Yellow}
-}else{
- if($Interactive -and $reset){Show-Line '  Checking files before reset...' Cyan}
+}elseif(!$reset){
  Assert-Plan
  $null=Assert-Profile '-' verify
 }

@@ -13,7 +13,9 @@ $null=New-Item -ItemType Directory -Path "$env:CODEX_HOME\sqlite",$env:TEMP,$env
 $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
 if(Get-Command node.exe -ErrorAction SilentlyContinue){throw 'Expected an environment without Node.js'}
 function Get-Process {param($Name,$ErrorAction)}
+$script:taskChoice='K'
 function Read-Host {param($Prompt)
+ if($Prompt -match 'Automations \[K/d\]'){return $script:taskChoice}
  if($Prompt -match 'Back up .*\[Y/n\]'){return $script:backupChoice}
  if($Prompt -like '*Type COMPACT*'){return 'COMPACT'}
  if($Prompt -like '*Type RESET*'){if($script:cancel){return 'cancel'};return 'RESET'}
@@ -116,7 +118,7 @@ $auth=Join-Path $env:CODEX_HOME 'auth.json'
 [IO.File]::WriteAllText($auth,'test-login')
 $beforeTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 $trial=& $tool simulate -Plain 6>&1 | Out-String
-if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'sign-in file \(auth\.json\) is deleted without a backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and verify 1 file\.'){throw 'Missing simulation steps'}
+if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'sign-in file \(auth\.json\) is deleted without a backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and size-check 1 file\.'){throw 'Missing simulation steps'}
 $afterTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 if(Compare-Object $beforeTrial $afterTrial){throw 'Simulation changed fixture files'}
 $script:cancel=$true
@@ -157,14 +159,16 @@ try{
   'CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, position INTEGER)',
   'CREATE TABLE project_roots(project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,path TEXT)',
   'CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)',
-  'CREATE TABLE automations(id TEXT PRIMARY KEY, project_id TEXT, status TEXT, rrule TEXT, target_thread_id TEXT)',
+  'CREATE TABLE thread_items(thread_id TEXT, item TEXT)',
+  "INSERT INTO thread_items VALUES('$thread','keep'),('other','drop')",
+  'CREATE TABLE automations(id TEXT PRIMARY KEY, name TEXT, project_id TEXT, status TEXT, rrule TEXT, target_thread_id TEXT)',
   'CREATE TABLE automation_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, automation_id TEXT REFERENCES automations(id))',
-  'CREATE TABLE codex_schema_migrations(version INTEGER)','CREATE TABLE threads(id TEXT PRIMARY KEY)',
+  'CREATE TABLE codex_schema_migrations(version INTEGER)','CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, cwd TEXT)',
   'CREATE INDEX by_position ON projects(position)',
   "INSERT INTO projects VALUES('p','Design',2)","INSERT INTO project_roots VALUES('p','C:\Projects')",
   "INSERT INTO settings VALUES('prompt-history','secret'),('thread-project-assignments','secret'),('theme','dark'),('project-order','p')",
-  "INSERT INTO automations VALUES('a','p','ACTIVE','FREQ=HOURLY;INTERVAL=1','$thread')","INSERT INTO automation_runs(automation_id) VALUES('a')",
-  'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('$thread')"
+  "INSERT INTO automations VALUES('a','Hourly check','p','ACTIVE','FREQ=HOURLY;INTERVAL=1','$thread')","INSERT INTO automation_runs(automation_id) VALUES('a')",
+  'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('$thread','My chat',''),('other','Unrelated','')"
  )){$null=$db.Query($sql)}
  $metadata=$db.Query("SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql)) FROM (SELECT * FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name)")
  $sha=[Security.Cryptography.SHA256]::Create()
@@ -178,13 +182,18 @@ $original=(Get-FileHash -LiteralPath $file).Hash
 Assert-Blocked $fixture reset '*0 of *state files updated*'
 if([IO.File]::ReadAllText($prefs) -ne $json){throw 'Partial JSON update'}
 [IO.File]::WriteAllText("$prefs.bak",$json)
+$index=Join-Path $env:CODEX_HOME 'session_index.jsonl'
+[IO.File]::WriteAllLines($index,@(('{"id":"'+$thread+'","thread_name":"My chat"}'),'{"id":"other","thread_name":"Other"}'))
 $trial=& $fixture simulate -Plain | Out-String
 if(!(Test-Path -LiteralPath $rollout)){throw 'Simulation deleted a scheduled chat'}
+$script:taskChoice='q'
+if((& $fixture reset -Plain | Out-String) -notmatch 'Cancelled' -or !(Test-Path $rollout)){throw 'Task cancel failed'}
+$script:taskChoice='K'
 $real=& $fixture reset -Plain | Out-String
 foreach($screen in $trial,$real){
- if($screen -notmatch 'A scheduled task uses a chat' -or $screen -match 'private-example'){throw 'Missing or unsafe scheduled task warning'}
+ if($screen -notmatch 'Local automations: 1' -or $screen -notmatch 'Hourly check' -or $screen -notmatch 'Chat: My chat' -or $screen -match 'private-example'){throw 'Missing or unsafe scheduled task warning'}
 }
-if((Get-FileHash -LiteralPath $task).Hash -ne $taskHash -or (Test-Path -LiteralPath $rollout)){throw 'Wrong task or chat retention'}
+if((Get-FileHash -LiteralPath $task).Hash -ne $taskHash -or !(Test-Path -LiteralPath $rollout) -or [IO.File]::ReadAllText($index) -match 'Other'){throw 'Wrong task or chat retention'}
 & $fixture check -Plain
 foreach($p in $prefs,"$prefs.bak"){
  $raw=[IO.File]::ReadAllText($p)
@@ -199,9 +208,21 @@ try{
     $db.Query('SELECT version FROM codex_schema_migrations') -ne '34' -or
     $db.Query("SELECT count(*) FROM settings WHERE value IN ('dark','p')") -ne '2' -or
     $db.Query("SELECT count(*) FROM settings WHERE value='secret'") -ne '0' -or
-    $db.Query('SELECT count(*) FROM threads') -ne '0' -or $db.Query('SELECT count(*) FROM automation_runs') -ne '0'){throw 'Reset violated retention policy'}
+    $db.Query('SELECT item FROM thread_items') -ne 'keep' -or
+    $db.Query('SELECT count(*) FROM threads') -ne '1' -or $db.Query("SELECT id FROM threads") -ne $thread -or $db.Query('SELECT count(*) FROM automation_runs') -ne '0'){throw 'Reset violated retention policy'}
 }finally{$db.Dispose()}
 'PASS retained project structure, settings, automations, migrations and cleared chat data'
+$script:taskChoice='D'
+$script:backupChoice='Y'
+$deleted=& $fixture reset -Plain | Out-String
+if($deleted -notmatch 'Delete all automations' -or (Test-Path $task) -or (Test-Path $rollout) -or (Test-Path $index)){throw 'Delete choice failed'}
+$db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$false)
+try{
+ if($db.Query('SELECT count(*) FROM automations') -ne '0' -or $db.Query('SELECT count(*) FROM threads') -ne '0' -or $db.Query('SELECT count(*) FROM projects') -ne '1'){throw 'Database task deletion failed'}
+}finally{$db.Dispose()}
+& $fixture restore -Plain | Out-Null
+if((Get-FileHash $task).Hash -ne $taskHash -or !(Test-Path $rollout)){throw 'Restore task failed'}
+'PASS delete tasks, keep projects, restore definitions'
 # Read a live WAL, prefer explicit names and never expose the first user message.
 $state=Join-Path $env:CODEX_HOME 'state_5.sqlite'
 [IO.File]::WriteAllBytes($state,[byte[]]::new(0))

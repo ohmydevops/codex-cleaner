@@ -79,22 +79,31 @@ for mock_platform in "$(uname -s)"; do
  echo saved > "$cfg"; echo saved > "$db"
  echo keep > "$CODEX_HOME/skills/mine/SKILL.md"
  echo keep > "$HOME/Documents/Codex/my-project/main.py"
+ task="$CODEX_HOME/automations/check/automation.toml"
+ mkdir -p "${task%/*}"
+ printf '%s\n' 'name = "Check access"' 'target_thread_id = "11111111-2222-3333-4444-555555555555"' 'prompt = "secret"' > "$task"
+ bash "$script" reset <<< $'q' | grep Cancelled
+ [[ -f $task && -f $chat ]]
  sleep 1
- bash "$script" reset <<< $'y\nRESET'
+ bash "$script" reset <<< $'D\ny\nRESET'
  [[ ! -e $auth ]]
  check_login_files
  if grep -Eq 'auth\.json|auth\.lock|cap_sid|installation_id' "$HOME"/.codex-cleaner-backups/*/manifest || grep -Eq 'test-login|protected-' "$HOME"/.codex-cleaner-backups/*/*.bin;then exit 15;fi
- [[ ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
+ [[ ! -e $task && ! -e $chat && ! -e $db && -f $cfg && -f $project && -f $CODEX_HOME/skills/mine/SKILL.md && -f $HOME/Documents/Codex/my-project/main.py ]]
  [[ $(cat "$cfg") == saved ]]
  echo newconfig > "$cfg"
  [[ ! -e $old/work/a && ! -e $old/outputs/final.pdf && -e $old/work/repo/app.js ]]
  echo changed > "$db"
  echo new-login > "$auth"
- bash "$script" restore <<< $'2\nN\nV\nRESTORE' | grep -F '[Replace]'
+ bash "$script" restore <<< $'2\nV\nRESTORE' | grep -F '[Replace]'
  [[ $(cat "$auth") == new-login ]]
  check_login_files
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
- bash "$script" reset <<< $'N\nRESET'
+ [[ -f $task ]]
+ echo '{"id":"11111111-2222-3333-4444-555555555555","thread_name":"My chat"}' > "$CODEX_HOME/session_index.jsonl"
+ echo '{"id":"other","thread_name":"Other"}' >> "$CODEX_HOME/session_index.jsonl"
+ bash "$script" reset <<< $'K\nN\nRESET'
+ [[ -f $task && -f $chat && $(wc -l < "$CODEX_HOME/session_index.jsonl") -eq 1 ]]
  [[ ! -e $auth ]]
  check_login_files
  [[ ! -e $old/work/a && -e $old/work/repo/app.js ]]

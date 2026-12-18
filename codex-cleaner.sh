@@ -120,7 +120,7 @@ meta(){
 }
 vault="$HOME/.codex-cleaner-backups"
 chats="$HOME/Documents/Codex"
-groups=(sessions archived_sessions cache sqlite dictation-history)
+groups=(sessions archived_sessions automations cache sqlite dictation-history)
 chat_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}/[^./[:space:]]+/(work|outputs)/.+'
 session_re='^(sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}|archived_sessions)/rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9-]{36}[.]jsonl([.]zst)?$'
 script_path=$0
@@ -168,7 +168,7 @@ allowed(){
  elif [[ ${f%/*} == "$tmp" && -n $tmp ]]; then [[ ${f##*/} =~ $png_re ]]
  elif [[ $scope == 1 && $base == "$HOME/.codex" && $f == "$base/"* ]]; then
   rel=${f#"$base"/}
-  [[ $rel =~ $root_re || $rel =~ $session_re || $rel =~ ^sqlite/codex(-dev)?[.]db$ || $rel == log/codex-tui.log ||
+  [[ $rel =~ ^automations/[^/]+/automation[.]toml$ || $rel =~ $root_re || $rel =~ $session_re || $rel =~ ^sqlite/codex(-dev)?[.]db$ || $rel == log/codex-tui.log ||
      $rel =~ ^cache/(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)/[a-f0-9]{16,64}[.]json$ ||
      $rel =~ ^dictation-history/[a-f0-9]{64}/(metadata[.]json|[0-9]{10}[.]chunk)$ ]]
  elif [[ $scope == 1 && $f == "$chats/"* ]]; then
@@ -194,7 +194,7 @@ verify_storage(){
  running && die 'Preview is available. Close Codex or check process access before changes.'
  ((scope)) || return 0
  ! custom_state && physical "$base" && [[ -d $base && -O $base ]] || die 'Cannot verify default Codex home.'
- physical "$chats" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
+ physical "$chats" && physical "$base/automations" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
  local needs_db=0
  for p in "$base"/*.sqlite* "$base"/.*.sqlite* "$base"/*.db* "$base"/.*.db* "$base/sqlite";do
   if [[ -e $p || -L $p ]];then needs_db=1;fi
@@ -216,7 +216,7 @@ profile = {
  'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c'],
  'turn_metadata_1.sqlite':[4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72'],
  'sqlite/codex-dev.db':[34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2'],
- 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814']
+ 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814','9fbd0885fce7017cf84d3c2fad3034105a2fefab1263dd8cf1be8590e2997270']
 }
 def inspect(file, name):
     if name not in profile or file.is_symlink() or not file.is_file() or file.stat().st_nlink != 1 or file.stat().st_uid != os.getuid():
@@ -227,7 +227,8 @@ def inspect(file, name):
         db.row_factory = sqlite3.Row
         rows = [dict(r) for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")]
         digest = hashlib.sha256(json.dumps(rows,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
-        if [db.execute("PRAGMA user_version").fetchone()[0],digest] != profile[name] or db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        expected = profile[name]
+        if db.execute("PRAGMA user_version").fetchone()[0] != expected[0] or digest not in expected[1:] or db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             sys.exit("Unexpected or damaged database: " + name)
     finally:
         db.close()
@@ -277,7 +278,7 @@ backup_info(){
 }
 snapshot(){
  local paths=("$@")
- local dir i f hash copy details total=0 dest=$HOME
+ local dir i f before copy details total=0 dest=$HOME
  ((${#paths[@]})) || return 0
  physical "$vault" || die 'Invalid backup path.'
  for f in "${paths[@]}";do
@@ -290,24 +291,24 @@ snapshot(){
  umask 077
  mkdir -p "$vault" && [[ -O $vault ]] && chmod 700 "$vault" || die 'Backup directory unavailable.'
  dir=$(mktemp -d "$vault/$(date +%Y%m%d-%H%M%S)-XXXXXXXX") || die 'Cannot start backup.'
- printf '  Copying and verifying %s files in %s\n' "${#paths[@]}" "$dir"
- printf '%s\n' "$reset" > "$dir/pending" || die 'Cannot write backup.'
+ printf '  Copying and checking sizes of %s files in %s\n' "${#paths[@]}" "$dir"
+ printf 'v2 %s\n' "$reset" > "$dir/pending" || die 'Cannot write backup.'
  i=0
  for f in "${paths[@]}"; do
   allowed "$f" "$reset" && [[ -f $f && -O $f ]] || die "Unsafe source: $f"
   copy="$dir/$i.bin"
+  before=$(meta "$f") || die 'Source unavailable.'
   cp -p "$f" "$copy" || die 'Copy failed. No files removed.'
-  hash=$(digest "$copy") && [[ -n $hash && $hash == "$(digest "$f")" ]] || die 'Backup verification failed. Nothing removed.'
-  printf '%s\t%s\n' "$hash" "$f" >> "$dir/pending" || die 'Manifest failed.'
+  details=$(meta "$copy") && [[ ${details%% *} == "${before%% *}" && $(meta "$f") == "$before" ]] || die 'Backup size or source changed.'
+  printf '%s\t%s\n' "${details%% *}" "$f" >> "$dir/pending" || die 'Manifest failed.'
   ((i++))
   printf '  [Backup %s/%s] %q\n' "$i" "${#paths[@]}" "$f"
  done
- digest "$dir/pending" > "$dir/manifest.sha256" || die 'Cannot checksum backup.'
  mv "$dir/pending" "$dir/manifest" || die 'Could not commit backup.'
- printf '  Verified backup: %s\n' "$dir"
+ printf '  Backup saved: %s\n' "$dir"
 }
 restore_snapshot(){
- local sources=() slot=0 src
+ local sources=() slot=0 src legacy=0
  local sets=() targets=() checks=() current=() dir f hash i=0 pick stage
  local parent details dev j volumes=() folders=() sizes=() counts=()
  physical "$vault" && [[ -d $vault && -O $vault ]] || die 'No backup directory.'
@@ -319,15 +320,22 @@ restore_snapshot(){
  printf '  Backup number (Enter cancels) > '; read -r pick
  [[ $pick =~ ^[1-9][0-9]{0,5}$ ]] && ((pick<=${#sets[@]})) || exit 0
  dir=${sets[pick-1]}
- physical "$dir/manifest.sha256" && [[ -s $dir/manifest.sha256 && $(digest "$dir/manifest") == "$(cat "$dir/manifest.sha256")" ]] || die 'Incomplete or damaged backup.'
  paths=()
  {
   read -r reset
+  if [[ $reset == "v2 "* ]];then reset=${reset#v2 }
+  else
+   legacy=1
+   physical "$dir/manifest.sha256" && [[ -s $dir/manifest.sha256 && $(digest "$dir/manifest") == "$(cat "$dir/manifest.sha256")" ]] || die 'Incomplete or damaged backup.'
+  fi
   [[ $reset == 0 || $reset == 1 ]] || die 'Invalid backup.'
   while IFS=$'\t' read -r hash f; do
    src="$dir/$slot.bin"; ((slot++))
    if protected_file "$f";then continue;fi
-   allowed "$f" "$reset" && [[ $hash =~ ^[0-9a-f]{64}$ && -f $src ]] && physical "$src" && [[ $(digest "$src") == "$hash" ]] || die "Invalid path or damaged backup: $f"
+   allowed "$f" "$reset" && [[ -f $src ]] && physical "$src" || die "Invalid backup path: $f"
+   if ((legacy));then
+    [[ $hash =~ ^[0-9a-f]{64}$ && $(digest "$src") == "$hash" ]] || die "Damaged backup: $f"
+   fi
    sources[i]=$src
    parent=${f%/*}
    while [[ -n $parent && ! -d $parent ]];do parent=${parent%/*};done
@@ -336,31 +344,21 @@ restore_snapshot(){
    for ((j=0;j<${#volumes[@]};j++));do [[ ${volumes[j]} == "$dev" ]] && break;done
    volumes[j]=$dev;folders[j]=$parent
    details=$(meta "$src") || die 'Cannot measure restore files.'
+   ((legacy)) || [[ ${details%% *} == "$hash" ]] || die "Wrong backup size: $f"
    ((sizes[j]+=${details%% *},counts[j]++))
    if [[ -e $f ]]; then
     [[ -f $f && -O $f ]] || die "Unsafe destination: $f"
     paths+=("$f")
-    current[i]=$(digest "$f") || die "Cannot verify $f"
+    current[i]=$(meta "$f") || die "Cannot verify $f"
    fi
-   targets+=("$f");checks+=("$hash");((i++))
+   targets+=("$f");checks+=("$details");((i++))
   done
  } < "$dir/manifest"
  ((i)) || { echo '  No files to restore.';exit 0; }
  verify_storage "$reset" "$dir"
- printf '  Verified %s files / %q\n' "$i" "$dir"
- printf '  Restore %s files. %s current files will be replaced.\n' "$i" "${#paths[@]}"
+ printf '  Checked %s files / %q\n' "$i" "$dir"
+ printf '  RESTORE will overwrite %s existing files without a backup.\n' "${#paths[@]}"
  echo '  Other files stay in place. If interrupted, restore can be partial.'
- backup=0
- if ((${#paths[@]}));then
-  backup_info
-  printf '  Back up every file being replaced? [Y/n] (Q cancels) > '
-  read -r answer || exit 0
-  case $answer in
-   y|Y|yes|YES|'') backup=1;;
-   n|N|no|NO) echo '  No backup. Replaced files cannot be recovered.';;
-   *) exit 0;;
-  esac
- fi
  printf '  Type RESTORE to continue or V to view destination paths > '
  read -r answer || exit 0
  if [[ $answer == v || $answer == V ]];then
@@ -372,8 +370,6 @@ restore_snapshot(){
   read -r answer || exit 0
  fi
  [[ $answer == RESTORE ]] || exit 0
- verify_storage "$reset" "$dir"
- ((backup)) && snapshot "${paths[@]}"
  for ((j=0;j<${#volumes[@]};j++));do
   check_space "${folders[j]}" "${sizes[j]}" "${counts[j]}"
  done
@@ -384,19 +380,19 @@ restore_snapshot(){
   f=${targets[i]}
   allowed "$f" "$reset" && mkdir -p "${f%/*}" || die 'Unsafe destination.'
   stage=$(mktemp "${f%/*}/.codex-restore.XXXXXXXX") || die 'Could not stage restore.'
-  cp -p "${sources[i]}" "$stage" && [[ $(digest "$stage") == "${checks[i]}" ]] || die "Staging failed: $f"
+  physical "${sources[i]}" && [[ $(meta "${sources[i]}") == "${checks[i]}" ]] || die 'Backup changed.'
+  cp -p "${sources[i]}" "$stage" && details=$(meta "$stage") && [[ ${details%% *} == "${checks[i]%% *}" && $(meta "${sources[i]}") == "${checks[i]}" ]] || die "Staging failed: $f"
   allowed "$f" "$reset" || die 'Destination changed.'
   if [[ -n ${current[i]} ]];then
-   [[ -f $f && $(digest "$f") == "${current[i]}" ]] && mv -f "$stage" "$f" || die "Changed destination: $f"
+   [[ -f $f && $(meta "$f") == "${current[i]}" ]] && mv -f "$stage" "$f" || die "Changed destination: $f"
   else
    [[ ! -e $f ]] && mv -n "$stage" "$f" && [[ ! -e $stage ]] || die "New destination: $f"
   fi
   stage=''
-  [[ $(digest "$f") == "${checks[i]}" ]] || die "Restore incomplete: $f"
   printf '  [Restored %s/%s] %q\n' "$((i+1))" "${#targets[@]}" "$f"
  done
  trap - EXIT
- printf '  Restored and verified %s files.\n' "$i"
+ printf '  Restored %s files.\n' "$i"
 }
 if [[ $mode == paths ]]; then
  for p in "$base" "${CODEX_SQLITE_HOME:-$base}" "$base/log" "$web" "$logs" "$tmp" "$chats" "$vault"; do
@@ -427,6 +423,140 @@ measure(){
  kb=$(du -sk "$dir" | awk 'NR==1{print $1}') || { ((skipped++));return; }
  totals[idx]=$((totals[idx]+kb*1024))
 }
+# Only inspect task metadata after verify_storage has accepted the local databases.
+task_plan(){
+ python3 -I - "$base" <<'PY'
+import json, os, random, re, sqlite3, sys, unicodedata
+from pathlib import Path
+from contextlib import closing
+base = Path(sys.argv[1])
+tasks, linked, titles, folders = {}, set(), {}, {}
+def add(key, name, target):
+    if not key:
+        sys.exit("Missing automation ID")
+    tasks[key] = (name or key, target)
+    if target:
+        if not re.fullmatch('[a-fA-F0-9-]{36}', target):
+            sys.exit("Unsupported chat ID")
+        linked.add(target)
+def safe(s):
+    return ''.join(c if unicodedata.category(c) not in ('Cc','Cf') else ' ' for c in s)
+root = base/'automations'
+if root.exists():
+    for folder in root.iterdir():
+        if folder.is_symlink():
+            sys.exit("Linked automation directory")
+        f = folder/'automation.toml'
+        if f.is_symlink():
+            sys.exit("Linked task file")
+        if not f.exists():
+            continue
+        if not f.is_file() or f.stat().st_nlink != 1 or f.stat().st_uid != os.getuid():
+            sys.exit("Unsafe task definition")
+        text = f.read_text(encoding="utf-8-sig")
+        if sys.version_info >= (3,11):
+            import tomllib
+            data = tomllib.loads(text)
+        else:
+            data = {}
+            for line in text.splitlines():
+                m = re.match(r"""^\s*(id|name|target_thread_id)\s*=\s*(["'])(.*?)\2\s*(?:#.*)?$""",line)
+                if m:
+                    data[m[1]] = m[3]
+        add(data.get('id',folder.name),data.get('name'),data.get('target_thread_id'))
+for file in (base/'sqlite/codex.db',base/'sqlite/codex-dev.db'):
+    if file.exists():
+        with closing(sqlite3.connect(file.as_uri()+'?immutable=1',uri=True)) as db:
+            for row in db.execute('SELECT id,name,target_thread_id FROM automations'):
+                add(*row)
+if not tasks:
+    sys.exit(0)
+idx = base/'session_index.jsonl'
+if linked and idx.is_file() and not idx.is_symlink():
+    with idx.open(encoding='utf-8-sig') as lines:
+        for line in lines:
+            if line.strip():
+                row = json.loads(line)
+                if row.get('id') in linked:
+                    titles[row['id']] = row.get('thread_name')
+state = base/'state_5.sqlite'
+if linked and state.exists():
+    with closing(sqlite3.connect(state.as_uri()+'?immutable=1',uri=True)) as db:
+        for key,name,cwd in db.execute('SELECT id,name,cwd FROM threads'):
+            if key in linked:
+                titles[key] = name or titles.get(key)
+                if cwd and safe(cwd)==cwd:
+                    folders[key] = cwd.rstrip('/')
+print('  Local automations:',len(tasks),file=sys.stderr)
+for name,target in random.sample(list(tasks.values()), min(3,len(tasks))):
+    print('    -',safe(name),file=sys.stderr)
+    if target:
+        print('      Chat:',safe(titles.get(target) or 'ID '+target[:8]),file=sys.stderr)
+print('tasks')
+for key in linked:
+    print('id '+key)
+    if key in folders:
+        print('cwd '+folders[key])
+PY
+}
+# Stage selective replacements. Other chats, run history and queued work are reset.
+keep_chat_state(){
+ python3 -I - "$1" "${linked_ids[@]}" <<'PY'
+import json, os, shutil, sqlite3, sys, tempfile
+from pathlib import Path
+from contextlib import closing
+src, ids = Path(sys.argv[1]), sys.argv[2:]
+before = src.lstat()
+if src.is_symlink() or before.st_nlink!=1 or before.st_uid!=os.getuid():
+    sys.exit("Unsafe chat state")
+fd, name = tempfile.mkstemp(dir=src.parent)
+os.close(fd)
+tmp = Path(name)
+try:
+    if src.name == 'session_index.jsonl':
+        with src.open(encoding='utf-8-sig') as lines, tmp.open('w',encoding='utf8') as out:
+            for line in lines:
+                if line.strip() and json.loads(line).get('id') in ids:
+                    out.write(line)
+    else:
+        shutil.copyfile(src,tmp)
+        with closing(sqlite3.connect(tmp)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            if mode not in ('wal','delete'):
+                sys.exit("Unsupported journal mode")
+            db.execute('PRAGMA journal_mode=delete')
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('PRAGMA defer_foreign_keys=ON')
+            db.execute('CREATE TEMP TABLE kept(id TEXT PRIMARY KEY)')
+            db.executemany('INSERT INTO kept VALUES(?)',[(i,) for i in ids])
+            keep = {'_sqlx_migrations','codex_schema_migrations','projects','project_roots','automations',
+                    'local_app_server_feature_enablement','thread_sections','remote_control_enrollments'}
+            filters = {t:'thread_id IN (SELECT id FROM kept)' for t in
+                       ('thread_dynamic_tools','thread_attachments','thread_read_receipts','thread_turns',
+                        'thread_items','thread_history_projection_state','thread_realtime_items','local_thread_catalog','thread_timeline_ledger')}
+            filters.update(threads='id IN (SELECT id FROM kept)',turns='rollout IN (SELECT id FROM kept)',
+                           facts='turn IN (SELECT id FROM turns WHERE rollout IN (SELECT id FROM kept))')
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                if table in keep or table.startswith('sqlite_'):
+                    continue
+                db.execute('DELETE FROM "' + table.replace('"','""') + '" WHERE NOT coalesce(('+filters.get(table,'0')+'),0)')
+            db.commit()
+            db.execute('VACUUM')
+            db.execute('PRAGMA journal_mode='+mode)
+            if db.execute('PRAGMA integrity_check').fetchone()!=('ok',) or db.execute('PRAGMA foreign_key_check').fetchone():
+                sys.exit('Database check failed')
+    after = src.lstat()
+    if (before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_ino,after.st_size,after.st_mtime_ns):
+        sys.exit("Chat state changed")
+    os.replace(tmp,src)
+finally:
+    if tmp.exists():
+        tmp.unlink()
+PY
+}
+keep_tasks=0; linked_ids=(); linked_dirs=(); rewrite=()
 if ((reset)); then
  skip_home=0
  if custom_state;then
@@ -436,6 +566,26 @@ if ((reset)); then
  if [[ $mode != dry-run ]]; then running && die 'Close the Codex app and CLI before reset.'; fi
  if [[ $mode == reset ]];then printf '%s  FULL RESET   /   REVIEW CHANGES%s\n' "$a" "$z"
  elif ((!interactive));then printf '%s  FULL RESET   /   PREVIEW%s\n' "$a" "$z";fi
+ if [[ $mode == reset && ( -d $base/automations || -f $base/sqlite/codex.db || -f $base/sqlite/codex-dev.db ) ]];then
+  info=$(task_plan) || die 'Could not verify local automations.'
+  if [[ -n $info ]];then
+   echo '  [K] Keep all automations and linked chats   [D] Delete all'
+   printf '  Automations [K/d]    [Q] Cancel > '
+   read -r answer || exit 0
+   case "$answer" in
+    k|K|'') keep_tasks=1
+     while IFS= read -r entry;do
+      case $entry in
+       'id '*) linked_ids+=("${entry#id }");;
+       'cwd '*) linked_dirs+=("${entry#cwd }");;
+      esac
+     done <<< "$info"
+     echo '  Keeping automations and linked chats. Clearing run history.';;
+    d|D) echo '  Deleting automations, linked chats and run history.';;
+    *) echo '  Cancelled.';exit 0;;
+   esac
+  fi
+ fi
  labels=('Chats and archives' 'Chat work and outputs' 'Pasted images (Temp)' 'Cache and logs' 'Databases and app data')
  totals=(0 0 0 0 0)
  has_auth=0
@@ -450,6 +600,19 @@ if ((reset)); then
   fi
   read -r bytes mt ino dev uid links ct <<< "$details"
   ((links==1 && uid==EUID)) || return
+  if ((keep_tasks));then
+   local id folder
+   case "$path" in
+    "$base/automations/"*) return;;
+    "$base/sessions/"*|"$base/archived_sessions/"*)
+     for id in "${linked_ids[@]}";do [[ $path == *-"$id".jsonl || $path == *-"$id".jsonl.zst ]] && return;done;;
+    "$chats/"*)
+     for folder in "${linked_dirs[@]}";do [[ $path == "$folder/"* ]] && return;done;;
+    "$base/sqlite/codex.db"|"$base/sqlite/codex-dev.db") rewrite[count]=1;;
+    "$base/state_5.sqlite"|"$base/thread_history_1.sqlite"|"$base/turn_metadata_1.sqlite"|"$base/session_index.jsonl")
+     ((${#linked_ids[@]})) && rewrite[count]=1;;
+   esac
+  fi
   paths[count]=$path; stamps[count]=$details
   local category=4
   case "$path" in
@@ -495,7 +658,11 @@ if ((reset)); then
  printf '%s%s%s\n%s  ESTIMATED SPACE FREED%s\n' "$d" "$line" "$z" "$a" "$z"
  printf '  %-42s%24s\n' 'With backup on this drive' 'About 0 B' 'Without backup' "Up to $(size "$eligible")"
  printf '%s%s%s\n' "$d" "$line" "$z"
- printf '%s  Removes local chats and project links from the sidebar.\n' "$y"
+ if ((keep_tasks));then
+  printf '%s  Removes other local chats. Linked chat data stays.\n' "$y"
+ else
+  printf '%s  Removes local chats and project links from the sidebar.\n' "$y"
+ fi
  printf '  Deletes past chat work and outputs in Documents/Codex.%s\n' "$z"
  ((has_auth)) && printf '%s  Deletes auth.json without backup. You may need to sign in again.%s\n' "$y" "$z"
  echo '  Keeps Git repos, config.toml, skills, plugins and cloud data.'
@@ -675,7 +842,11 @@ if [[ $mode == clean || $mode == reset ]]; then
  esac
  word=DELETE; ((reset)) && word=RESET
  ((backup && count>${#backup_paths[@]})) && echo '  Backup excludes auth.json.'
- printf '  %s %s files? Type %s > ' "$action" "$count" "$word"
+ if ((keep_tasks));then
+  printf '  Reset with linked chats kept? Type %s > ' "$word"
+ else
+  printf '  %s %s files? Type %s > ' "$action" "$count" "$word"
+ fi
  read -r answer
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
  verify_storage "$reset"
@@ -683,8 +854,18 @@ if [[ $mode == clean || $mode == reset ]]; then
 fi
 verify_storage "$reset"
 running && die 'Close Codex first.'
+updated=0
+for i in "${!rewrite[@]}";do
+ p=${paths[i]}
+ allowed "$p" 1 && [[ $(meta "$p") == "${stamps[i]}" ]] || die 'Chat state changed.'
+ running && die 'Close Codex first.'
+ keep_chat_state "$p" || die 'Could not retain automations and linked chats.'
+ ((updated++))
+done
+((updated)) && printf '  Updated %s files to keep scheduled chats.\n' "$updated"
 removed=0; bytes=0
 for ((i=0;i<count;i++)); do
+ [[ ${rewrite[i]} == 1 ]] && continue
  p=${paths[i]}
  allowed "$p" "$reset" && [[ -f $p && -O $p ]] || continue
  details=$(meta "$p") || continue
@@ -692,8 +873,8 @@ for ((i=0;i<count;i++)); do
  if ((!reset)) && [[ ${p##*/} =~ ^[a-f0-9]{16}_[01]$ ]] && paired "$p"; then continue; fi
  if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p";fi
 done
-printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed))"
-((removed == count)) || exit 2
+printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed-updated))"
+((removed+updated == count)) || exit 2
 exit 0
 )
 codex_cleaner "$@"

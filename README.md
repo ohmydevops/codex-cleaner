@@ -26,7 +26,7 @@ The home screen shows your Codex Desktop and CLI versions, total usage, estimate
 | --- | --- |
 | **1** | **Dry run** · Try the same prompts, including `RESET`, even with Codex open. No files change and no backup is created. |
 | **2** | **Full reset** · Close Codex and its CLI. Review the files, choose a backup and type `RESET` to apply the changes. |
-| **3** | **Restore** · Select a backup. Press **V** to review paths and type `RESTORE` to confirm. |
+| **3** | **Restore** · Select a backup. Use **V** to review paths. `RESTORE` overwrites matching files without another backup. |
 | **4** | **My chats** · Browse local chats, archives, automations, projects and agent tasks. Press **S** to search, **V** to open a separate window for Persian and other languages, or **Enter** to go back. |
 | **Q** | Quit |
 
@@ -35,7 +35,9 @@ The home screen shows your Codex Desktop and CLI versions, total usage, estimate
 > A reset clears local chats, drafts, automation runs, cache, logs, pasted images and past chat files in `Documents\Codex\YYYY-MM-DD\<chat>\work` and `outputs`.
 > A full reset deletes `auth.json` **without a backup**. You may need to sign in again. Restore skips old login files.
 
-**Kept on reset** · Project names, paths, order and appearance, app preferences, automation definitions and database schemas. A scheduled task may stop running if its target chat is deleted.
+**Kept on reset** · Project names, paths, order and appearance, app preferences and database schemas.
+
+If local automations exist, the tool shows their count and up to three random examples. **K** or **Enter** keeps all automations and their linked chats. **D** removes them. Both choices clear run history.
 
 A local backup occupies space until you remove it. After a successful reset, check Codex and your scheduled tasks. If you no longer need the backup, delete only the dated folder shown at the end. **N** skips the backup and makes deletion permanent. `config.toml`, skills and cloud data stay intact.
 
