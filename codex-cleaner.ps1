@@ -1340,7 +1340,12 @@ function Show-CatalogPages($Catalog,$Navigation,$Display){
  }
 }
 
+function Read-Continue {
+ if(!$Interactive){return $true}
+ return ((Read-Host '  [Enter] Continue    [Q] Cancel') -eq '')
+}
 function Show-Phase($Number,$Title){
+ if($Interactive){try{Clear-Host}catch{}}
  Show-Line ''
  $badge=if($simulate){'DRY RUN'}else{'FULL RESET'}
  Show-Line ('  STEP [{0}/5]  {1,-38} {2,14}' -f $Number,$Title,$badge) Cyan
@@ -1861,7 +1866,8 @@ if($reset){
  $dry=$Mode -eq 'dry-run'
  if(!$dry){
   Show-Line "  Scan complete. Found $($plan.Count) local files for review." Green
-  Show-Phase 2 'Review local data and automations'
+  if(!(Read-Continue)){Show-Line '  Cancelled.';return}
+  Show-Phase 2 'Review local data'
  }
  $stateTargets=$dbTargets+$jsonTargets
  if(!$summary -and !$custom -and !$open){
@@ -1884,7 +1890,6 @@ if($reset){
    }
   }
   if($tasks.Count){
-   if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
    $examples=@(Get-ResetTaskExamples)
    $display=New-CatalogDisplay (@($examples.Automation)+@($examples.Chat))
    # Conhost repaints existing text when the font changes. Keep it until the choice is made.
@@ -1911,41 +1916,45 @@ if($reset){
   Show-SpaceSummary ($sum+$state.Kept) $bytes
   return
  }
- if($simulate){Show-Line '  DRY RUN   /   REVIEW CHANGES               No files will change' Cyan}
- elseif(!$dry){Show-Line '  FULL RESET   /   REVIEW CHANGES' Yellow}
- else{Show-Line '  FULL RESET   /   PREVIEW' Cyan}
- Show-Line $divider DarkGray
+ if($dry){Show-Line '  FULL RESET   /   PREVIEW' Cyan;Show-Line $divider DarkGray}
  Show-ResetBreakdown $bytes
  if($plan.Count){
   Show-Line $divider DarkGray
-  Show-Line '  A full reset only targets local Codex data.' White
-  Show-Line '  It removes chats, archives, pasted images, cache and logs.' White
-  Show-Line '  It clears history and keeps the database tables.' White
-  Show-Line '  Project names and settings stay.' White
+  Show-Line '  Clears local history. Keeps project names, settings and tables.' White
   if($tasks.Count){
    if($deleteTasks){Show-Line '  Delete all automations, linked chats and run history.' Yellow}
    else{Show-Line '  Keep automations and linked chats. Clear run history.' Cyan}
   }
-  Show-Line $divider DarkGray
-  Show-Line '  Check the work and outputs folders under Documents\Codex.' Yellow
-  Show-Line '  Projects left there may be deleted along with chat files.' Yellow
-  Show-Line '  Move any projects you want to keep before resetting.' Yellow
+  Show-Line '  Move projects out of Documents\Codex chat folders before reset.' Yellow
+  Show-Line '  Files in work and outputs may be deleted.' Yellow
   if($hasAuth){
    Show-Line '  Your sign-in file (auth.json) is deleted without a backup.' Yellow
-   Show-Line '  You may need to sign in again.' Yellow
   }
  }
 
  if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
 
  $trees=@()
- if(!$dry){Show-Phase 3 'Review Git worktrees'}
+ if(!$dry){
+  if(!(Read-Continue)){Show-Line '  Cancelled.';return}
+  Show-Phase 3 'Review Git worktrees'
+ }
  if(!$custom){$trees=@(Get-CodexWorktrees)}
- Show-TreeReport $trees
  $eligibleTrees=@($trees | Where-Object Eligible)
  $selectedTrees=@()
  $removableTrees=@($trees | Where-Object CanRemove)
  $allTrees=$false
+ if($dry -or $removableTrees.Count){Show-TreeReport $trees}
+ else{
+  if($custom){Show-Line '  Custom storage skipped.' Yellow}
+  else{Show-Line '  No removable worktrees.' White}
+  if($trees.Count){
+   $unregistered=@($trees | Where-Object Status -eq 'Unregistered folder').Count
+   if($unregistered){Show-Line "  Unregistered folders skipped: $unregistered" Gray}
+   if($trees.Count -gt $unregistered){Show-Line "  Protected worktrees: $($trees.Count-$unregistered)" Gray}
+  }
+  if(!(Read-Continue)){Show-Line '  Cancelled.';return}
+ }
  if($removableTrees.Count -and !$dry){
   Show-Line ''
   Show-Line "  [Enter] Default   Remove $($eligibleTrees.Count) as shown above" Cyan
@@ -1962,9 +1971,6 @@ if($reset){
    $allTrees=$true
    $selectedTrees=$removableTrees
   }elseif($answer -notin 'k','n','no'){Show-Line '  Cancelled.';return}
- }
- if(!$dry -and $trees.Count){
-  Show-Line ("  Selected for removal: {0}    Keeping: {1}" -f $selectedTrees.Count,($trees.Count-$selectedTrees.Count)) Cyan
  }
  foreach($tree in $selectedTrees){$bytes+=$tree.Size}
 
@@ -2016,7 +2022,7 @@ if($Mode -ne 'auto'){foreach($f in $plan){Show-Line ("  {0,10}  {1}" -f (Format-
 if($Mode -eq 'list' -or !$plan.Count){return}
 }
 if($open){throw 'Close Codex first. No files removed.'}
-if($reset){Show-Phase 4 'Choose backup for local Codex data'}
+if($reset){Show-Phase 4 'Backup'}
 if($simulate -and (Test-Open)){
  # Live files change during a preview. The real reset rebuilds and checks its own plan.
  Show-Line '  Close Codex and its CLI before a real reset.' Yellow
@@ -2038,30 +2044,37 @@ if($Mode -in 'clean','reset','simulate'){
  if($reset -and !$backupItems.Count){Show-Line '  No local files eligible for backup.'}
  if($backupItems.Count){
   if($reset){Show-Line ("  {0} files eligible for backup  /  {1}" -f $backupItems.Count,(Format-Size $backupBytes)) White}
-  Show-BackupInfo
+  if($reset){Show-Line '  Backups are unencrypted and use disk space.' Gray}else{Show-BackupInfo}
   Show-Line ''
   $answer=Read-Host '  Back up files first? [Y/n]    [Q] Cancel'
   if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
   $backup=$answer -notin 'n','no'
  }
- if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
+ if($reset -and !$backupItems.Count -and !(Read-Continue)){Show-Line '  Cancelled.';return}
+ if(!$reset -and !$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
  $word=if($reset){'RESET'}else{'DELETE'}
  $action=if($backup){'Back up first, then reset'}else{'Permanently delete'}
  if(!$reset -and $backup){$action='Back up first, then delete'}
  if($reset -and !$backup){$action='Reset without backup'}
  if($reset){
-  Show-Phase 5 'Confirm reset'
+  Show-Phase 5 'Review and confirm'
   $backupLabel=if($backup){'Yes'}elseif($backupItems.Count){'No'}else{'Not applicable'}
   $line='  {0,-24} {1}'
   Show-Line ($line -f 'Local files',$plan.Count) White
+  if($tasks.Count){
+   $taskLabel=if($deleteTasks){'Delete'}else{'Keep'}
+   Show-Line ($line -f 'Automations and chats',$taskLabel) White
+  }
   Show-Line ($line -f 'Backup of local data',$backupLabel) White
   Show-Line ($line -f 'Worktrees',"$($selectedTrees.Count) remove  /  $($trees.Count-$selectedTrees.Count) keep") White
   Show-Line ($line -f 'Total selected',(Format-Size $bytes)) Cyan
   Show-Line $divider DarkGray
+  if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal.' Yellow}
+  if($hasAuth){Show-Line '  auth.json is excluded from backup. Sign-in may be required.' Yellow}
   if($allTrees){Show-Line '  ALL selected. Local changes and unpushed work may be lost.' Yellow}
   foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}
-  if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
-  else{Show-Line '  FULL RESET   /   This will change your files.' Yellow}
+  if($simulate){Show-Line '  Preview only. No files will change.' Cyan}
+  else{Show-Line '  This will change your files.' Yellow}
  }
  if($reset){Show-Line ''}
  if((Read-Host "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}

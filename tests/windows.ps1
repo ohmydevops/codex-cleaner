@@ -107,7 +107,7 @@ if(($result.Trim() -split "\n").Count -gt 13 -or ([regex]::Matches($result,'-{66
 foreach($label in 'sessions, archived_sessions','Pasted images (Temp)','Cache and logs'){
  if(!$result.Contains($label)){throw "Missing $label on home screen"}
 }
-if($result -match 'REVIEW CHANGES|backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
+if($result -match 'Review local data|backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
 # Retained files must increase usage without inflating the amount that reset can free.
 $kept=Join-Path $env:CODEX_HOME 'skills\example\SKILL.md'
 $null=New-Item -ItemType File -Path $kept -Force
@@ -176,7 +176,7 @@ function New-CatalogDisplay($Names){
 }
 '@
   $menu=[scriptblock]::Create(($menu.ToString() -replace '(?s)function New-CatalogDisplay.*?(?=function Format-CatalogText)',($fakeDisplay+[Environment]::NewLine)))
-  $review=Test-Menu @('1','v','q','q')
+  $review=Test-Menu @('1','','v','q','q')
   if($global:taskDisplayOpen -or $global:taskPrompts -ne 2){throw 'Incorrect display lifetime'}
   if(!$review.Contains("Chat: $persian") -or $review -notmatch 'Cancelled' -or $review -match 'secret-example'){throw 'Incorrect automation review'}
   if($global:windowRows.Count -ne 1 -or $global:windowRows[0].Automation -cne "$persian CLI" -or $global:windowRows[0].Chat -cne $persian){throw 'Wrong task window text'}
@@ -191,7 +191,7 @@ $extraTasks=foreach($n in 2..5){
  [IO.File]::WriteAllLines($path,@(('name = "Sample '+$n+'"'),'status = "PAUSED"','prompt = "secret-example"'))
  $path
 }
-$examples=Test-Menu @('1','q','q')
+$examples=Test-Menu @('1','','q','q')
 $sample=@([regex]::Matches($examples,'    - (Check access|Sample \d)') | ForEach-Object {$_.Value})
 if($examples -notmatch 'Local automations: 5' -or $examples -match 'secret-example' -or $sample.Count -ne 3 -or @($sample | Sort-Object -Unique).Count -ne 3){throw 'Expected three distinct task names'}
 Remove-Item -LiteralPath $extraTasks
@@ -199,26 +199,26 @@ Remove-Item -LiteralPath $archive,$index,$task
 
 $global:prompts=@()
 $result=Test-Menu @('2','r','','3','q')
-if($result -match 'REVIEW CHANGES|private|PID: 14' -or
+if($result -match 'Review local data|private|PID: 14' -or
    ([regex]::Matches($result,'VS Code extension \(PID: 11\)')).Count -ne 3 -or
    !$result.Contains('ChatGPT desktop (PID: 12)') -or !$result.Contains('Codex CLI (PID: 13)') -or
    ($global:prompts -join '|') -notmatch 'Choose.*Retry.*Retry.*Choose.*Retry'){throw 'Missing blockers or incorrect retry navigation'}
 $global:denyMetadata=$true
 try{
  $result=Test-Menu @('2','q')
- if(!$result.Contains('codex.exe (PID: 12)') -or $result -match 'REVIEW CHANGES'){throw 'Missing metadata must not bypass lock'}
+ if(!$result.Contains('codex.exe (PID: 12)') -or $result -match 'Review local data'){throw 'Missing metadata must not bypass lock'}
 }finally{$global:denyMetadata=$false}
 $global:closeAfterProbe=$true
 try{
- $result=Test-Menu @('2','R','q','q')
- if($result -notmatch 'REVIEW CHANGES' -or $result -notmatch 'Cancelled'){throw 'Retry should resume reset with confirmation'}
+ $result=Test-Menu @('2','R','','q','q')
+ if($result -notmatch 'Review local data' -or $result -notmatch 'Cancelled'){throw 'Retry should resume reset with confirmation'}
  $global:busy=$true
  $global:prompts=@()
  $result=Test-Menu @('3','r','q')
- if($result -match 'REVIEW CHANGES' -or ($global:prompts -join '|') -notmatch 'Retry.*Back   \[Q\] Quit$'){throw 'Retry should resume restore'}
+ if($result -match 'Review local data' -or ($global:prompts -join '|') -notmatch 'Retry.*Back   \[Q\] Quit$'){throw 'Retry should resume restore'}
 }finally{$global:busy=$true;$global:closeAfterProbe=$false}
 $global:prompts=@()
-$trial=Test-Menu @('1','','RESET','q')
+$trial=Test-Menu @('1','','','','','RESET','q')
 if($trial -match 'scheduled task'){throw 'Unexpected automation warning'}
 if($trial -match 'Checking files before reset|Real reset blocked' -or $trial -notmatch 'Close Codex and its CLI before a real reset'){throw 'Unexpected live file checks during rehearsal'}
 if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would back up and size-check .*files \('){throw 'Unexpected backup details in rehearsal'}
@@ -227,19 +227,20 @@ if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $tria
 if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false
 $global:prompts=@()
-$trial=Test-Menu @('1','n','RESET','q')
+$trial=Test-Menu @('1','','','','n','RESET','q')
 if($trial -notmatch 'Potential savings without a backup.*Up to' -or $trial -notmatch 'cannot undo' -or $trial -match 'Would back up' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
 $dryPrompts=$global:prompts -join '|'
 $global:prompts=@()
-$review=Test-Menu @('2','n','','q')
+$review=Test-Menu @('2','','','','n','','q')
 if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
 foreach($screen in $trial,$review){
- $details=($screen -split 'REVIEW CHANGES')[-1]
- if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'A full reset only targets local Codex data' -or $details -notmatch 'Project names and settings stay' -or $details -notmatch 'keeps the database tables'){throw 'Missing reset details'}
- if(!$details.Contains('work and outputs folders under Documents\Codex') -or $details -notmatch 'Projects left there may be deleted' -or $details -notmatch 'Move any projects' -or $details -match 'Git repos'){throw 'Check the project warning before reset'}
+ $details=($screen -split 'Review local data')[-1]
+ if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'Clears local history. Keeps project names, settings and tables'){throw 'Missing reset details'}
+ if(!$details.Contains('Move projects out of Documents\Codex') -or !$details.Contains('Files in work and outputs may be deleted.')){throw 'Check the project warning before reset'}
+ if($details -notmatch 'No removable worktrees' -or $details -match 'Default removes clean'){throw 'Empty worktree screen must be compact'}
  if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
 }
-if($review -notmatch 'REVIEW CHANGES(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}
+if($review -notmatch 'Review local data(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}
 if((Test-Menu @('1','q','q')) -notmatch 'Cancelled'){throw 'Expected dry run cancellation'}
 $null=Test-Menu @('3','q')
 
