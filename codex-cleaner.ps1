@@ -338,6 +338,9 @@ function Show-Inside {
 +03   The saved reply
  We saved the final reply separately. Example path
 +@OUTPUT@
+-
+!Want to see details for your biggest chat?
+ We pick the non-archived chat where you sent the most messages.
 '@
  )
  $paths=@{
@@ -383,7 +386,7 @@ function Show-Inside {
   }
   if(!$paging){$index++;continue}
   $prompt=if($index -eq 0){'  [Enter] Where did it go?   [Q] Exit'}
-          else{'  [L] Longest chat   [P] Previous   [Enter] Finish   [Q] Exit'}
+          else{'  [L] Show details   [P] Previous   [Enter] Finish   [Q] Exit'}
   $key=if($tourInput.choice){[string]$tourInput.choice}else{Read-CleanerChoice $prompt}
   if($null -eq $key -or $key -eq 'q'){return}
   if($index -eq 1 -and $key -eq 'l'){

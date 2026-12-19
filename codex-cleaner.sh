@@ -346,13 +346,16 @@ inside_tour(){
 +03   The saved reply
  We saved the final reply separately. Example path
 +@OUTPUT@
+-
+!Want to see details for your biggest chat?
+ We pick the non-archived chat where you sent the most messages.
 TOUR
   if ((paging));then
    if [[ -n $pending ]];then choice=$pending
    elif ((page==1));then
     read_choice choice '  [Enter] Where did it go?   [Q] Exit > '
    else
-    read_choice choice '  [L] Longest chat   [P] Previous   [Enter] Finish   [Q] Exit > '
+    read_choice choice '  [L] Show details   [P] Previous   [Enter] Finish   [Q] Exit > '
    fi
    case $choice in
     q|Q) return 0;;
