@@ -2008,8 +2008,6 @@ if($reset){
   Show-Line "  [Enter] Remove $($eligibleTrees.Count) by default" Cyan
   Show-Line "  [A]     Remove all $($removableTrees.Count) eligible folders" Yellow
   Show-Line '  [K]     Keep all' White
-  Show-Line ''
-  Show-Line '  No backup. Removing a folder deletes all its files.' Yellow
   $answer=Read-CleanerChoice '  Choose or [Q] Cancel'
   if($null -eq $answer){return}
   if($answer -in '','d','y','yes'){$selectedTrees=$eligibleTrees}
@@ -2103,32 +2101,53 @@ if($Mode -in 'clean','reset','simulate'){
  $word=if($reset){'RESET'}else{'DELETE'}
  $action=if($backup){'Back up first, then reset'}else{'Permanently delete'}
  if(!$reset -and $backup){$action='Back up first, then delete'}
- if($reset -and !$backup){$action='Reset without backup'}
  if($reset){
   Show-Phase 5 'Review and confirm'
-  $backupLabel=if($backup){'Yes'}elseif($backupItems.Count){'No'}else{'Not applicable'}
-  $line='  {0,-24} {1}'
-  Show-Line ($line -f 'Local files',$plan.Count) White
+  $row='  {0,-17} {1,-21} {2,-11} {3,14}'
+  $treeBytes=0L
+  foreach($tree in $selectedTrees){$treeBytes+=$tree.Size}
+  Show-Line ($row -f 'ITEM','ACTION','BACKUP','SIZE') Cyan
+  Show-Line $divider DarkGray
+  if($plan.Count){
+   $backupLabel=if(!$backup){'No'}elseif($hasAuth){'Partial'}else{'Yes'}
+   Show-Line ($row -f 'Local data',"Reset $($plan.Count) files",$backupLabel,(Format-Size ($bytes-$treeBytes))) White
+  }
   if($tasks.Count){
    $taskLabel=if($deleteTasks){'Delete'}else{'Keep'}
-   Show-Line ($line -f 'Automations and chats',$taskLabel) White
+   $taskBackup=if(!$deleteTasks){'-'}elseif($backup){'Yes'}else{'No'}
+   Show-Line ($row -f 'Tasks and chats',$taskLabel,$taskBackup,'-') White
   }
-  Show-Line ($line -f 'Backup of local data',$backupLabel) White
-  Show-Line ($line -f 'Worktrees',"$($selectedTrees.Count) remove  /  $($trees.Count-$selectedTrees.Count) keep") White
-  Show-Line ($line -f 'Total selected',(Format-Size $bytes)) Cyan
+  if($trees.Count){
+   $treeBackup=if($selectedTrees.Count){'No'}else{'-'}
+   $treeAction="Remove $($selectedTrees.Count), keep $($trees.Count-$selectedTrees.Count)"
+   Show-Line ($row -f 'Worktrees',$treeAction,$treeBackup,(Format-Size $treeBytes)) White
+  }
   Show-Line $divider DarkGray
-  if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal.' Yellow}
-  if($hasAuth){Show-Line '  auth.json is excluded from backup. Sign-in may be required.' Yellow}
-  if($allTrees){Show-Line '  All selected. Work saved only on this computer may be lost.' Yellow}
-  if($Interactive -and $selectedTrees.Count -gt 6){
-   Show-Line "  $($selectedTrees.Count) worktrees will be removed without backup." Yellow
-  }else{foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}}
+  Show-Line ('  {0,-51} {1,14}' -f 'Total selected',(Format-Size $bytes)) Cyan
+  if($selectedTrees.Count){
+   Show-Line ''
+   Show-Line '  FOLDERS TO REMOVE' Cyan
+   Show-Line $divider DarkGray
+   $root=Join-Path $base 'worktrees'
+   foreach($tree in ($selectedTrees | Select-Object -First 6)){
+    $name=$tree.Path.Substring($root.Length+1)
+    Show-Line ('  {0,-51} {1,14}' -f $name,(Format-Size $tree.Size)) White
+   }
+   if($selectedTrees.Count -gt 6){Show-Line "  + $($selectedTrees.Count-6) more folders" Gray}
+  }
+  if($selectedTrees.Count){Show-Line $divider DarkGray}
+  Show-Line ''
+  if(!$backup -and $plan.Count){Show-Line '  Without a backup, you cannot undo the reset.' Yellow}
+  if($hasAuth -and $backup){Show-Line '  Sign-in details are deleted without backup.' Yellow}
+  elseif($hasAuth){Show-Line '  You may need to sign in again.' Gray}
+  if($allTrees){Show-Line '  Changes saved only on this computer may be lost.' Yellow}
   if($simulate){Show-Line '  Preview only. No files will change.' Cyan}
   else{Show-Line '  This will change your files.' Yellow}
  }
- if((Read-CleanerChoice "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
+ $prompt=if($reset){'  Type RESET to continue or press Enter to cancel'}else{"  ${action}? Type $word"}
+ if((Read-CleanerChoice $prompt) -cne $word){Show-Line '  Cancelled.';return}
  if($simulate){
-  if($Interactive -and $selectedTrees.Count -gt 6){Show-Line "  Would remove $($selectedTrees.Count) worktrees."}
+  if($selectedTrees.Count -gt 6){Show-Line "  Would remove $($selectedTrees.Count) worktrees."}
   else{foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"}}
   Show-ResetSimulation;return
  }

@@ -57,6 +57,9 @@ if($report -notmatch 'changed[^\r\n]+KEEP\s+Local changes'){throw 'Dirty detache
 if($report -notmatch 'detached[^\r\n]+KEEP\s+Work may be lost'){throw 'Local commit at risk'}
 $global:decision=''
 $preview=(& $tool simulate -Plain | Out-String)
+$review=($preview -split 'Review and confirm')[-1] -split 'Preview only' | Select-Object -First 1
+if($review -notmatch 'ITEM\s+ACTION\s+BACKUP\s+SIZE' -or $review -notmatch 'Worktrees\s+Remove 2, keep' -or
+   $review -notmatch 'FOLDERS TO REMOVE' -or !$review.Contains('safe\app') -or $review.Contains($trees)){throw 'Invalid reset summary'}
 foreach($n in 1..5){
  if($preview -notmatch "(?m)^\r?\n  STEP \[$n/5\].*\r?\n  -{66}"){throw "Missing section $n"}
 }

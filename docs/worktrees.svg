@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="641" viewBox="0 0 900 641" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="601" viewBox="0 0 900 601" role="img" aria-labelledby="title desc">
 <title id="title">Step 3 of 5 — Review Git worktrees</title>
 <desc id="desc">Example dry run. Enter selects only frontend, A selects three worktrees, K keeps all. The locked mobile worktree is protected.</desc>
-<rect width="900" height="641" rx="16" fill="#0c1522"/>
-<path d="M0 49H900 M40 103H860 M40 151H860 M40 302H860 M40 401H860 M40 578H860" stroke="#304156"/>
+<rect width="900" height="601" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 103H860 M40 151H860 M40 302H860 M40 401H860 M40 538H860" stroke="#304156"/>
 <g font-family="Consolas, monospace" font-size="18" fill="#e9f2fb">
 <g font-size="16" fill="#a5b8d0">
 <text x="40" y="31">PS &gt; .\codex-cleaner.ps1 simulate</text>
@@ -47,7 +47,6 @@
 <g fill="#65e5ff" transform="translate(40 447)"><text>[Enter]</text><text x="116">Remove 1 by default</text></g>
 <g fill="#ffd17a" transform="translate(40 479)"><text>[A]</text><text x="116">Remove all 3 eligible folders</text></g>
 <g fill="#e9f2fb" transform="translate(40 511)"><text>[K]</text><text x="116">Keep all</text></g>
-<text x="40" y="554" fill="#ffd17a">No backup. Removing a folder deletes all its files.</text>
-<text x="40" y="616" xml:space="preserve">Choose or [Q] Cancel:</text>
-<path d="M280 618h11" stroke="#e9f2fb" stroke-width="3"/>
+<text x="40" y="576" xml:space="preserve">Choose or [Q] Cancel:</text>
+<path d="M280 578h11" stroke="#e9f2fb" stroke-width="3"/>
 </g></svg>
