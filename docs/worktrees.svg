@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="641" viewBox="0 0 900 641" role="img" aria-labelledby="title desc">
+<title id="title">Step 3 of 5 — Review Git worktrees</title>
+<desc id="desc">Example dry run. Enter selects only frontend, A selects three worktrees, K keeps all. The locked mobile worktree is protected.</desc>
+<rect width="900" height="641" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 103H860 M40 151H860 M40 302H860 M40 578H860" stroke="#304156"/>
+<g font-family="Consolas, monospace" font-size="18" fill="#e9f2fb">
+<g font-size="16" fill="#a5b8d0">
+<text x="40" y="31">PS &gt; .\codex-cleaner.ps1 simulate</text>
+<text x="858" y="31" text-anchor="end">Windows PowerShell</text>
+</g>
+<g fill="#65e5ff" font-weight="bold">
+<text x="40" y="85">STEP [3/5]  Review Git worktrees</text>
+<text x="858" y="85" text-anchor="end">DRY RUN</text>
+</g>
+<g fill="#a5b8d0">
+<text x="40" y="135">WORKTREE</text>
+<text x="246" y="135">STATE</text>
+<text x="414" y="135">REMOTE</text>
+<text x="682" y="135" text-anchor="end">SIZE</text>
+<text x="858" y="135" text-anchor="end">DEFAULT</text>
+</g>
+<g fill="#ffd17a">
+<text x="40" y="183">frontend</text>
+<text x="246" y="183">Clean</text>
+<text x="414" y="183">Pushed</text>
+<text x="682" y="183" text-anchor="end">2.40 GB</text>
+<text x="858" y="183" text-anchor="end">REMOVE</text>
+</g>
+<g fill="#e9f2fb">
+<text x="40" y="216">backend</text>
+<text x="246" y="216">Dirty</text>
+<text x="414" y="216">Pushed</text>
+<text x="682" y="216" text-anchor="end">840 MB</text>
+<text x="858" y="216" text-anchor="end">KEEP</text>
+</g>
+<g fill="#e9f2fb">
+<text x="40" y="249">dashboard</text>
+<text x="246" y="249">Clean</text>
+<text x="414" y="249">Unpushed</text>
+<text x="682" y="249" text-anchor="end">1.80 GB</text>
+<text x="858" y="249" text-anchor="end">KEEP</text>
+</g>
+<g fill="#e9f2fb">
+<text x="40" y="282">mobile</text>
+<text x="246" y="282">Locked</text>
+<text x="414" y="282">Pushed</text>
+<text x="682" y="282" text-anchor="end">320 MB</text>
+<text x="858" y="282" text-anchor="end">KEEP*</text>
+</g>
+<text x="40" y="336">Default removes clean worktrees with HEAD on a remote branch.</text>
+<text x="40" y="365" fill="#a5b8d0">Detached HEAD counts. Remote status uses local refs, no fetch.</text>
+<text x="40" y="394" fill="#ffd17a">KEEP* stays protected even if you choose All.</text>
+<g fill="#65e5ff" transform="translate(40 447)"><text>[Enter]</text><text x="116">Default</text><text x="250">Remove 1 as shown above</text></g>
+<g fill="#ffd17a" transform="translate(40 479)"><text>[A]</text><text x="116">All</text><text x="250">Remove all 3 unprotected worktrees</text></g>
+<g fill="#e9f2fb" transform="translate(40 511)"><text>[K]</text><text x="116">Keep all</text><text x="250">Skip worktree removal</text></g>
+<text x="40" y="554" fill="#ffd17a">Removal includes ignored files. Worktrees are outside the backup.</text>
+<text x="40" y="616" xml:space="preserve">Worktrees [Enter/A/K]    [Q] Cancel:</text>
+<path d="M440 618h11" stroke="#e9f2fb" stroke-width="3"/>
+</g></svg>

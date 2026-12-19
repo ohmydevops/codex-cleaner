@@ -72,6 +72,8 @@ Windows walks through storage, local data and automations, Git worktrees, backup
 
 The inspector checks direct folders and one nested project level under `~/.codex/worktrees`. Locked and uncertain checkouts stay. Dangling flags include detached commits outside branches and tags, broken links, and stale registrations visible through a discovered repository. No pruning runs.
 
+![Step 3 preview with default removal, keep all and remove all options](worktrees.svg)
+
 > [!WARNING]
 > Move projects and other important files out of chat folders first. A full reset deletes `auth.json` without a backup. You may need to sign in again.
 
