@@ -50,6 +50,15 @@ function Show-Line([string]$Message,[string]$Tint='Gray'){
   Write-Host ('  '+$Matches[3]) -ForegroundColor $Tint
  }elseif($color){Write-Host $Message -ForegroundColor $Tint}else{Write-Output $Message}
 }
+# Keep layout out of the pipeline: callers use the returned answer directly.
+function Read-CleanerChoice([string]$Prompt,[switch]$Separated){
+ if(!$Separated){if($color){Write-Host $divider -ForegroundColor DarkGray}else{Write-Host $divider}}
+ $reply=Read-Host $Prompt
+ Write-Host ''
+ if($color){Write-Host $divider -ForegroundColor Cyan}else{Write-Host $divider}
+ Write-Host ''
+ return $reply
+}
 function Format-Size([double]$Value){
  $u=0
  while($Value -ge 1000 -and $u -lt 4){$u++; $Value/=1000}
@@ -741,7 +750,7 @@ function Restore-Snapshot {
  $sets=@(Get-ChildItem -LiteralPath $vault -Directory | Where-Object {$_.Name -match '^\d{8}-\d{6}-[a-f0-9]{8}$' -and (Test-Physical (Join-Path $_.FullName 'manifest.json'))} | Sort-Object CreationTimeUtc -Descending)
  if(!$sets.Count){Write-Host '  No completed backups.';return}
  for($i=0;$i -lt $sets.Count;$i++){Write-Host "  [$($i+1)] $($sets[$i].Name)"}
- $choice=Read-Host '  Backup number (Enter cancels)'
+ $choice=Read-CleanerChoice '  Backup number (Enter cancels)'
  if($choice -notmatch '^[1-9]\d{0,6}$' -or [int]$choice -gt $sets.Count){return}
  $dir=$sets[[int]$choice-1].FullName
  $marker=Join-Path $dir 'manifest.sha256'
@@ -790,13 +799,13 @@ function Restore-Snapshot {
  Write-Host "  Checked $i backup files / $dir"
  Write-Host "  RESTORE will overwrite $($prior.Count) existing files without a backup."
  Write-Host '  Other files stay in place. If interrupted, restore can be partial.'
- $confirm=Read-Host '  Type RESTORE to continue or V to view destination paths'
+ $confirm=Read-CleanerChoice '  Type RESTORE to continue or V to view destination paths'
  if($confirm -eq 'v'){
   foreach($file in $files){
    $label=if($known[$file.Path]){'Replace'}else{'Create'}
    Write-Host "  [$label] $($file.Path)"
   }
-  $confirm=Read-Host '  Type RESTORE to continue'
+  $confirm=Read-CleanerChoice '  Type RESTORE to continue'
  }
  if($confirm -cne 'RESTORE'){return}
  if(Test-Open){throw 'Close Codex first.'}
@@ -1008,7 +1017,7 @@ function Show-ResetTasks($Examples,$Display){
 }
 function Read-TaskChoice($Examples){
  while($true){
-  $answer=Read-Host '  Automations [K/d]    [Q] Cancel'
+  $answer=Read-CleanerChoice '  Automations [K/d]    [Q] Cancel'
   if($answer -ne 'v'){return $answer}
   try{$Examples | Out-GridView -Title 'Codex Cleaner  /  Automations and linked chats' -Wait | Out-Null}
   catch{Write-Warning 'Separate window unavailable. Press Q to cancel.'}
@@ -1325,10 +1334,10 @@ function Show-CatalogPages($Catalog,$Navigation,$Display){
   if($catalog.Partial){Show-Line '  Some local records could not be read.' Yellow}
   Show-Line $divider DarkGray
   Show-Line '  [V] Open in a separate window' Cyan
-  $answer=Read-Host '  [N] Next   [P] Prev   [S] Search   [Enter] Back   [Q] Quit'
+  $answer=Read-CleanerChoice '  [N] Next   [P] Prev   [S] Search   [Enter] Back   [Q] Quit'
   if($answer -eq 'v'){
    try{Show-NamesWindow $groups}
-   catch{$null=Read-Host '  Window unavailable. Press Enter to return'}
+   catch{$null=Read-CleanerChoice '  Window unavailable. Press Enter to return'}
    continue
   }
   if(!$answer){return}
@@ -1336,13 +1345,13 @@ function Show-CatalogPages($Catalog,$Navigation,$Display){
   if($answer -match '^[1-5]$'){$tab=[int]$answer-1;$page=0;$filter=''}
   if($answer -eq 'n' -and $page+1 -lt $pages){$page++}
   if($answer -eq 'p' -and $page){$page--}
-  if($answer -eq 's'){$filter=Get-DisplayName (Read-Host '  Search this section (Enter clears)');$page=0}
+  if($answer -eq 's'){$filter=Get-DisplayName (Read-CleanerChoice '  Search this section (Enter clears)');$page=0}
  }
 }
 
 function Read-Continue {
  if(!$Interactive){return $true}
- return ((Read-Host '  [Enter] Continue    [Q] Cancel') -eq '')
+ return ((Read-CleanerChoice '  [Enter] Continue    [Q] Cancel') -eq '')
 }
 function Show-Phase($Number,$Title){
  if($Interactive){try{Clear-Host}catch{}}
@@ -1477,36 +1486,41 @@ function Get-CodexWorktrees {
  }
 }
 
+function Get-TreeReason($Row){
+ if($Row.Eligible){return 'No local changes, uploaded'}
+ switch -Regex ($Row.Status){
+  'Locked' {return 'Locked'}
+  'In use' {return 'In use'}
+  'Operation in progress' {return 'Git is busy'}
+  'No Git worktree found' {return 'No Git worktree found'}
+  'Standalone' {return 'Separate project'}
+  'prunable' {return 'Missing or broken folder'}
+  'Special index' {return 'Needs manual review'}
+ }
+ if(!$Row.CanRemove){return 'Could not verify folder'}
+ if($Row.HasChanges){return 'Local changes'}
+ if($Row.Status -match 'Dangling'){return 'Work may be lost'}
+ return 'Upload not confirmed'
+}
+
 function Show-TreeReport($Rows){
  if($Mode -notin 'reset','simulate'){Show-Line '  GIT WORKTREES' Cyan}
  if(!$Rows.Count){Show-Line '  No worktrees found.';return}
- $layout='  {0,-19} {1,-12} {2,-12} {3,10}   {4,-6}'
- Show-Line ($layout -f 'WORKTREE','STATE','REMOTE','SIZE','DEFAULT') White
+ $layout='  {0,-19} {1,10}   {2,-7}  {3}'
+ Show-Line ($layout -f 'FOLDER','SIZE','DEFAULT','WHY') White
  Show-Line $divider DarkGray
  foreach($row in $Rows){
   $name=$row.Path.Substring((Join-Path $base 'worktrees').Length+1)
   $label=if($name.Length -gt 19){$name.Substring(0,16)+'...'}else{$name}
-  $status=($row.Status -split ', ')[0]
-  if($row.Status -like '*Dangling*'){$status='Dangling'}
-  elseif($status.Length -gt 12){$status='Check'}
-  $remote=($row.Push -split ' or ')[0]
-  if($remote.Length -gt 12){$remote='Unknown'}
   $tag=if($row.Eligible){'REMOVE'}elseif($row.CanRemove){'KEEP'}else{'KEEP*'}
   $tint=if($row.Eligible){'Yellow'}else{'Gray'}
   $sizeLabel=if($row.Status -eq 'No Git worktree found'){'-'}else{Format-Size $row.Size}
-  Show-Line ($layout -f $label,$status,$remote,$sizeLabel,$tag) $tint
-  $details=@()
-  if($label -ne $name){$details+=$name}
-  if($row.Branch -eq 'Detached HEAD'){$details+='Detached HEAD'}
-  elseif($row.Branch -notin '-','Detached HEAD',(Split-Path -Leaf $name)){$details+="Branch: $($row.Branch)"}
-  if($status -ne $row.Status){$details+=$row.Status}
-  if($remote -ne $row.Push){$details+=$row.Push}
-  if($details.Count){Show-Line ('    '+($details -join '  |  ')) DarkGray}
+  Show-Line ($layout -f $label,$sizeLabel,$tag,(Get-TreeReason $row)) $tint
+  if($label -ne $name){Show-Line "    $name" Gray}
  }
  Show-Line $divider DarkGray
- Show-Line '  Default removes clean worktrees with HEAD on a remote branch.' White
- Show-Line '  Detached HEAD counts. Remote status uses local refs, no fetch.' Gray
- if(@($Rows | Where-Object {!$_.CanRemove}).Count){Show-Line '  KEEP* stays protected even if you choose All.' Yellow}
+ Show-Line '  Upload status is based on the last Git update.' Gray
+ if(@($Rows | Where-Object {!$_.CanRemove}).Count){Show-Line '  KEEP* folders always stay.' Gray}
 }
 
 function Show-TreePages($Rows,$Navigation){
@@ -1518,7 +1532,7 @@ function Show-TreePages($Rows,$Navigation){
   $last=[Math]::Min($Rows.Count-1,$first+5)
   Show-Line "  Worktree details    Page $($page+1) of $count" Cyan
   Show-TreeReport $Rows[$first..$last]
-  $key=Read-Host '  [N] Next   [P] Previous   [Enter] Back   [Q] Cancel'
+  $key=Read-CleanerChoice '  [N] Next   [P] Previous   [Enter] Back   [Q] Cancel'
   if($null -eq $key -or $key -eq 'q'){$Navigation.Cancel=$true;return}
   if($key -eq ''){return}
   if($key -eq 'n' -and $page+1 -lt $count){$page++}
@@ -1598,7 +1612,7 @@ if($Mode -eq 'menu'){
    if($previewOK){Show-Line '  [1] Dry run  [2] Full reset  [3] Restore  [4] My chats  [Q] Quit' Cyan}
    else{Show-Line '  [R] Retry      [3] Restore      [4] My chats      [Q] Quit' Cyan}
    Show-Line $divider DarkGray
-   $choice=Read-Host '  Choose'
+   $choice=Read-CleanerChoice '  Choose' -Separated
    if($null -eq $choice -or $choice -eq 'q'){return}
    if($choice -eq '4'){
     $navigation=@{Quit=$false}
@@ -1613,7 +1627,7 @@ if($Mode -eq 'menu'){
      if(!$blockers.Count){break}
      Show-CodexProcesses $blockers
      Show-Line '  Dry run is available from the main menu.' Cyan
-     do{$reply=Read-Host '  [R] Retry   [Enter] Back   [Q] Quit'}while($null -ne $reply -and $reply -notin 'r','','q')
+     do{$reply=Read-CleanerChoice '  [R] Retry   [Enter] Back   [Q] Quit'}while($null -ne $reply -and $reply -notin 'r','','q')
      if($null -eq $reply -or $reply -eq 'q'){return}
      if($reply -eq ''){continue mainMenu}
      try{Clear-Host}catch{}
@@ -1626,8 +1640,7 @@ if($Mode -eq 'menu'){
      '3' {& $entry -Mode restore -Plain:$Plain -Interactive}
     }
    }catch{Show-Line $_.Exception.Message Yellow}
-   Show-Line $divider DarkGray
-   if((Read-Host '  [Enter] Back   [Q] Quit') -eq 'q'){return}
+   if((Read-CleanerChoice '  [Enter] Back   [Q] Quit') -eq 'q'){return}
 
   }
  }finally{
@@ -1647,11 +1660,11 @@ if($Mode -eq 'database'){
  $file=Get-Item -LiteralPath (Join-Path $base 'logs_2.sqlite')
  Show-Line '  The backup may use more space than compaction frees.' Yellow
  Show-BackupInfo
- $answer=Read-Host '  Back up every file before compaction? [Y/n] (N skips backup, Q cancels)'
+ $answer=Read-CleanerChoice '  Back up every file before compaction? [Y/n] (N skips backup, Q cancels)'
  if($answer -notin '','y','yes','n','no'){return}
  $backup=$answer -notin 'n','no'
  if(!$backup){Show-Line '  No backup. Removed log rows cannot be restored.' Yellow}
- if((Read-Host '  Type COMPACT to proceed') -cne 'COMPACT'){return}
+ if((Read-CleanerChoice '  Type COMPACT to proceed') -cne 'COMPACT'){return}
  $null=Assert-Profile '-' settle
  $file.Refresh()
  $snapshot='-'
@@ -1966,10 +1979,10 @@ if($reset){
   $nav=@{Cancel=$false}
   while($true){
    Show-Line "  $($trees.Count) entries    $($eligibleTrees.Count) remove by default    $($trees.Count-$eligibleTrees.Count) keep" White
-   Show-Line '  Only clean worktrees with a commit on a remote branch qualify.' Gray
-   Show-Line '  Includes detached HEAD. Uses saved Git data, no fetch.' Gray
+   Show-Line '  Default removes uploaded copies with no local changes.' Gray
+   Show-Line '  Upload status is based on the last Git update.' Gray
    Show-Line "  Protected even with All: $($trees.Count-$removableTrees.Count)" Gray
-   $key=Read-Host '  [Enter] Continue    [V] View list    [Q] Cancel'
+   $key=Read-CleanerChoice '  [Enter] Continue    [V] View list    [Q] Cancel'
    if($null -ne $key -and $key -eq ''){break}
    if($key -ne 'v'){Show-Line '  Cancelled.';return}
    Show-TreePages $trees $nav
@@ -1984,26 +1997,26 @@ if($reset){
   if($trees.Count){
    foreach($tree in ($trees | Select-Object -First 3)){
     $name=$tree.Path.Substring((Join-Path $base 'worktrees').Length+1)
-    Show-Line "  Keeping $name - $($tree.Status)." Gray
+    Show-Line "  Keeping $name - $(Get-TreeReason $tree)." Gray
    }
    if($trees.Count -gt 3){Show-Line "  Keeping $($trees.Count-3) more. Run worktrees for details." Gray}
   }
-  Show-Line ''
   if(!(Read-Continue)){Show-Line '  Cancelled.';return}
  }
  if($removableTrees.Count -and !$dry){
+  Show-Line $divider DarkGray
+  Show-Line "  [Enter] Remove $($eligibleTrees.Count) by default" Cyan
+  Show-Line "  [A]     Remove all $($removableTrees.Count) eligible folders" Yellow
+  Show-Line '  [K]     Keep all' White
   Show-Line ''
-  Show-Line "  [Enter] Default   Remove $($eligibleTrees.Count) as shown above" Cyan
-  Show-Line "  [A]     All       Remove all $($removableTrees.Count) unprotected worktrees" Yellow
-  Show-Line '  [K]     Keep all  Skip worktree removal' White
-  Show-Line '  Removal includes ignored files. Worktrees are outside the backup.' Yellow
-  $answer=Read-Host '  Worktrees [Enter/A/K]    [Q] Cancel'
+  Show-Line '  No backup. Removing a folder deletes all its files.' Yellow
+  $answer=Read-CleanerChoice '  Choose or [Q] Cancel'
   if($null -eq $answer){return}
   if($answer -in '','d','y','yes'){$selectedTrees=$eligibleTrees}
   elseif($answer -eq 'a'){
-   Show-Line '  ALL can discard local changes, untracked files and unpushed work.' Yellow
-   Show-Line '  Detached commits may become unreachable. No worktree backup.' Yellow
-   if((Read-Host '  Type ALL to select all unprotected worktrees or Enter to cancel') -cne 'ALL'){Show-Line '  Cancelled.';return}
+   Show-Line "  REMOVE ALL  /  $($removableTrees.Count) folders" Yellow
+   Show-Line '  You may lose local changes and files you have not uploaded.' Yellow
+   if((Read-CleanerChoice '  Type ALL to continue or press Enter to cancel') -cne 'ALL'){Show-Line '  Cancelled.';return}
    $allTrees=$true
    $selectedTrees=$removableTrees
   }elseif($answer -notin 'k','n','no'){Show-Line '  Cancelled.';return}
@@ -2081,8 +2094,7 @@ if($Mode -in 'clean','reset','simulate'){
  if($backupItems.Count){
   if($reset){Show-Line ("  {0} files eligible for backup  /  {1}" -f $backupItems.Count,(Format-Size $backupBytes)) White}
   if($reset){Show-Line '  Backups are unencrypted and use disk space.' Gray}else{Show-BackupInfo}
-  Show-Line ''
-  $answer=Read-Host '  Back up files first? [Y/n]    [Q] Cancel'
+  $answer=Read-CleanerChoice '  Back up files first? [Y/n]    [Q] Cancel'
   if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
   $backup=$answer -notin 'n','no'
  }
@@ -2107,15 +2119,14 @@ if($Mode -in 'clean','reset','simulate'){
   Show-Line $divider DarkGray
   if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal.' Yellow}
   if($hasAuth){Show-Line '  auth.json is excluded from backup. Sign-in may be required.' Yellow}
-  if($allTrees){Show-Line '  ALL selected. Local changes and unpushed work may be lost.' Yellow}
+  if($allTrees){Show-Line '  All selected. Work saved only on this computer may be lost.' Yellow}
   if($Interactive -and $selectedTrees.Count -gt 6){
    Show-Line "  $($selectedTrees.Count) worktrees will be removed without backup." Yellow
   }else{foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}}
   if($simulate){Show-Line '  Preview only. No files will change.' Cyan}
   else{Show-Line '  This will change your files.' Yellow}
  }
- if($reset){Show-Line ''}
- if((Read-Host "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
+ if((Read-CleanerChoice "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
  if($simulate){
   if($Interactive -and $selectedTrees.Count -gt 6){Show-Line "  Would remove $($selectedTrees.Count) worktrees."}
   else{foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"}}

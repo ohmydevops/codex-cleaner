@@ -5,6 +5,14 @@ codex_cleaner() (
 set -o pipefail
 export LC_ALL=C
 die(){ printf '  %s\n' "$*" >&2; exit 1; }
+read_choice(){
+ local target=$1 line='  ------------------------------------------------------------------'
+ shift
+ printf '%s\n' "$line"
+ printf "$@"
+ read -r "$target" || exit 0
+ printf '\n%s\n\n' "$line"
+}
 help_text(){
 cat <<'EOF'
   CODEX CLEANER  /  macOS + Linux
@@ -74,8 +82,7 @@ if [[ $mode == menu ]]; then
   while :;do
    if ((preview_ok));then printf '\n%s  [1] Review full reset    [2] Restore backup%s\n' "$b" "$z"
    else printf '\n  [2] Restore backup\n';fi
-   printf '  [R] Refresh   [Q] Quit   > '
-   read -r choice || exit 0
+   read_choice choice '  [R] Refresh   [Q] Quit   > '
    case $choice in
     q|Q) exit 0;;
     r|R) break;;
@@ -90,8 +97,7 @@ if [[ $mode == menu ]]; then
    [[ $TERM == dumb ]] || printf '\033[2J\033[H'
    # Build a fresh plan for confirmation. Never reuse the preview.
    codex_cleaner "$view" "${args[@]}"
-   printf '  [Enter] Back   [Q] Quit > '
-   read -r choice || exit 0
+   read_choice choice '  [Enter] Back   [Q] Quit > '
    [[ $choice == q || $choice == Q ]] && exit 0
    break
   done
@@ -317,7 +323,7 @@ restore_snapshot(){
   sets+=("$dir"); printf '  [%s] %s\n' "${#sets[@]}" "${dir##*/}"
  done
  ((${#sets[@]})) || die 'No complete backups.'
- printf '  Backup number (Enter cancels) > '; read -r pick
+ read_choice pick '  Backup number (Enter cancels) > '
  [[ $pick =~ ^[1-9][0-9]{0,5}$ ]] && ((pick<=${#sets[@]})) || exit 0
  dir=${sets[pick-1]}
  paths=()
@@ -359,15 +365,13 @@ restore_snapshot(){
  printf '  Checked %s files / %q\n' "$i" "$dir"
  printf '  RESTORE will overwrite %s existing files without a backup.\n' "${#paths[@]}"
  echo '  Other files stay in place. If interrupted, restore can be partial.'
- printf '  Type RESTORE to continue or V to view destination paths > '
- read -r answer || exit 0
+ read_choice answer '  Type RESTORE to continue or V to view destination paths > '
  if [[ $answer == v || $answer == V ]];then
   for ((j=0;j<${#targets[@]};j++));do
    if [[ -n ${current[j]} ]];then printf '  [Replace] %q\n' "${targets[j]}"
    else printf '  [Create] %q\n' "${targets[j]}";fi
   done
-  printf '  Type RESTORE > '
-  read -r answer || exit 0
+  read_choice answer '  Type RESTORE > '
  fi
  [[ $answer == RESTORE ]] || exit 0
  for ((j=0;j<${#volumes[@]};j++));do
@@ -570,8 +574,7 @@ if ((reset)); then
   info=$(task_plan) || die 'Could not verify local automations.'
   if [[ -n $info ]];then
    echo '  [K] Keep all automations and linked chats   [D] Delete all'
-   printf '  Automations [K/d]    [Q] Cancel > '
-   read -r answer || exit 0
+   read_choice answer '  Automations [K/d]    [Q] Cancel > '
    case "$answer" in
     k|K|'') keep_tasks=1
      while IFS= read -r entry;do
@@ -832,8 +835,7 @@ if [[ $mode == clean || $mode == reset ]]; then
  answer=n
  if ((${#backup_paths[@]}));then
   backup_info
-  printf '  Back up %s files? [Y/n]    [Q] Cancel > ' "${#backup_paths[@]}"
-  read -r answer || exit 0
+  read_choice answer '  Back up %s files? [Y/n]    [Q] Cancel > ' "${#backup_paths[@]}"
  fi
  case $answer in
   Y|y|yes|YES|'') backup=1; action='Back up first, then delete';;
@@ -843,11 +845,10 @@ if [[ $mode == clean || $mode == reset ]]; then
  word=DELETE; ((reset)) && word=RESET
  ((backup && count>${#backup_paths[@]})) && echo '  Backup excludes auth.json.'
  if ((keep_tasks));then
-  printf '  Reset with linked chats kept? Type %s > ' "$word"
+  read_choice answer '  Reset with linked chats kept? Type %s > ' "$word"
  else
-  printf '  %s %s files? Type %s > ' "$action" "$count" "$word"
+  read_choice answer '  %s %s files? Type %s > ' "$action" "$count" "$word"
  fi
- read -r answer
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
  verify_storage "$reset"
  if ((backup));then snapshot "${backup_paths[@]}";fi

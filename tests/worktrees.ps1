@@ -38,7 +38,7 @@ RunGit update-ref refs/remotes/origin/main HEAD
 Move-Item -LiteralPath "$trees\missing\app" -Destination "$root\missing"
 function Get-Process {}
 function Read-Host($Prompt){
- if($Prompt -like '  Worktrees *'){return $global:decision}
+ if($Prompt -like '  Choose or *'){return $global:decision}
  if($Prompt -like '*Type ALL*'){return $global:confirmAll}
  if($Prompt -like '*Type RESET*'){return 'RESET'}
  if($Prompt -like '*Back up*'){return 'n'}
@@ -48,13 +48,13 @@ $source=[IO.File]::ReadAllText((Resolve-Path codex-cleaner.ps1).Path)
 $tool=[scriptblock]::Create(($source -replace '(?s) if\(\$env:USERPROFILE -ne .*? foreach\(\$path in \$web,\$logs\)', ' foreach($path in $web,$logs)'))
 $report=(& $tool worktrees -Plain | Out-String)
 $report
-foreach($label in 'WORKTREE','STATE','REMOTE','DEFAULT','Untracked','Dirty','Unpushed','Locked','Dangling: no branch','Dangling / prunable'){
+foreach($label in 'FOLDER','SIZE','DEFAULT','WHY','Local changes','Upload not confirmed','Locked','Work may be lost','Missing or broken folder'){
  if(!$report.Contains($label)){throw "Missing $label"}
 }
-if($report -notmatch 'Clean\s+Pushed\s+[^\r\n]+REMOVE'){throw 'Missing removal row'}
-if($report -notmatch 'published\s+Clean\s+Pushed[^\r\n]+REMOVE'){throw 'Detached ancestor not selected'}
-if($report -notmatch 'changed\s+Dirty\s+Pushed[^\r\n]+KEEP'){throw 'Dirty detached checkout at risk'}
-if($report -notmatch 'detached\s+Dangling\s+Unpushed[^\r\n]+KEEP'){throw 'Local commit at risk'}
+if($report -cmatch 'Detached HEAD|Branch:|Dangling|Dirty|Untracked|remote refs'){throw 'Technical terms in review'}
+if($report -notmatch 'published[^\r\n]+REMOVE\s+No local changes, uploaded'){throw 'Detached ancestor not selected'}
+if($report -notmatch 'changed[^\r\n]+KEEP\s+Local changes'){throw 'Dirty detached checkout at risk'}
+if($report -notmatch 'detached[^\r\n]+KEEP\s+Work may be lost'){throw 'Local commit at risk'}
 $global:decision=''
 $preview=(& $tool simulate -Plain | Out-String)
 foreach($n in 1..5){
