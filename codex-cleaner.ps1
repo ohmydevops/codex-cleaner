@@ -1388,7 +1388,7 @@ function Get-TreeReport([string]$Path){
   if(!(Test-Physical $Path)){$row.Status='Link or missing';return $row}
   $marker=Join-Path $Path '.git'
   if([IO.Directory]::Exists($marker)){$row.Status='Standalone repository';return $row}
-  if(![IO.File]::Exists($marker)){$row.Status='Unregistered folder';return $row}
+  if(![IO.File]::Exists($marker)){$row.Status='No Git worktree found';return $row}
   if(!(Test-Physical $marker)){return $row}
   $pointer=[IO.File]::ReadAllText($marker).TrimEnd()
   if($pointer -notmatch '^gitdir: (.+)$'){return $row}
@@ -1402,7 +1402,7 @@ function Get-TreeReport([string]$Path){
   $raw=Invoke-TreeGit $row.Main @('worktree','list','--porcelain','-z')
   $row.Records=@($raw -split '\x00\x00' | Where-Object {$_})
   $matchesHere=@($row.Records | Where-Object {($_.Split([char]0)[0].Substring(9).Replace('/','\')) -eq $Path})
-  if($matchesHere.Count -ne 1){$row.Status='Dangling: unregistered';return $row}
+  if($matchesHere.Count -ne 1){$row.Status='Dangling: Git does not list this worktree';return $row}
   $fields=$matchesHere[0].Split([char]0)
   $row.Head=([string]($fields -cmatch '^HEAD [a-f0-9]{40,64}$')) -replace '^HEAD ',''
   if(!$row.Head){return $row}
@@ -1464,7 +1464,7 @@ function Get-CodexWorktrees {
   if(!$paths.Count){$paths=@($dir)}
   foreach($entry in $paths){
    $row=Get-TreeReport $entry.FullName
-   $row.Size=Measure-KeptFolder $entry.FullName
+   if($row.Status -ne 'No Git worktree found'){$row.Size=Measure-KeptFolder $entry.FullName}
    $row
    foreach($record in $row.Records){
     if($record -notmatch '\x00prunable( |\x00|$)'){continue}
@@ -1493,7 +1493,8 @@ function Show-TreeReport($Rows){
   if($remote.Length -gt 12){$remote='Unknown'}
   $tag=if($row.Eligible){'REMOVE'}elseif($row.CanRemove){'KEEP'}else{'KEEP*'}
   $tint=if($row.Eligible){'Yellow'}else{'Gray'}
-  Show-Line ($layout -f $label,$status,$remote,(Format-Size $row.Size),$tag) $tint
+  $sizeLabel=if($row.Status -eq 'No Git worktree found'){'-'}else{Format-Size $row.Size}
+  Show-Line ($layout -f $label,$status,$remote,$sizeLabel,$tag) $tint
   $details=@()
   if($label -ne $name){$details+=$name}
   if($row.Branch -eq 'Detached HEAD'){$details+='Detached HEAD'}
@@ -1506,6 +1507,23 @@ function Show-TreeReport($Rows){
  Show-Line '  Default removes clean worktrees with HEAD on a remote branch.' White
  Show-Line '  Detached HEAD counts. Remote status uses local refs, no fetch.' Gray
  if(@($Rows | Where-Object {!$_.CanRemove}).Count){Show-Line '  KEEP* stays protected even if you choose All.' Yellow}
+}
+
+function Show-TreePages($Rows,$Navigation){
+ $page=0
+ $count=[int][Math]::Ceiling($Rows.Count/6.0)
+ while($true){
+  if($Interactive){try{Clear-Host}catch{}}
+  $first=$page*6
+  $last=[Math]::Min($Rows.Count-1,$first+5)
+  Show-Line "  Worktree details    Page $($page+1) of $count" Cyan
+  Show-TreeReport $Rows[$first..$last]
+  $key=Read-Host '  [N] Next   [P] Previous   [Enter] Back   [Q] Cancel'
+  if($null -eq $key -or $key -eq 'q'){$Navigation.Cancel=$true;return}
+  if($key -eq ''){return}
+  if($key -eq 'n' -and $page+1 -lt $count){$page++}
+  if($key -eq 'p' -and $page -gt 0){$page--}
+ }
 }
 
 function Remove-ReviewedTree($Row,[bool]$All){
@@ -1944,15 +1962,33 @@ if($reset){
  $selectedTrees=@()
  $removableTrees=@($trees | Where-Object CanRemove)
  $allTrees=$false
- if($dry -or $removableTrees.Count){Show-TreeReport $trees}
+ if(!$dry -and $Interactive -and $trees.Count -gt 6){
+  $nav=@{Cancel=$false}
+  while($true){
+   Show-Line "  $($trees.Count) entries    $($eligibleTrees.Count) remove by default    $($trees.Count-$eligibleTrees.Count) keep" White
+   Show-Line '  Only clean worktrees with a commit on a remote branch qualify.' Gray
+   Show-Line '  Includes detached HEAD. Uses saved Git data, no fetch.' Gray
+   Show-Line "  Protected even with All: $($trees.Count-$removableTrees.Count)" Gray
+   $key=Read-Host '  [Enter] Continue    [V] View list    [Q] Cancel'
+   if($null -ne $key -and $key -eq ''){break}
+   if($key -ne 'v'){Show-Line '  Cancelled.';return}
+   Show-TreePages $trees $nav
+   if($nav.Cancel){Show-Line '  Cancelled.';return}
+   Show-Phase 3 'Review Git worktrees'
+  }
+ }
+ elseif($dry -or $removableTrees.Count){Show-TreeReport $trees}
  else{
   if($custom){Show-Line '  Custom storage skipped.' Yellow}
   else{Show-Line '  No removable worktrees.' White}
   if($trees.Count){
-   $unregistered=@($trees | Where-Object Status -eq 'Unregistered folder').Count
-   if($unregistered){Show-Line "  Unregistered folders skipped: $unregistered" Gray}
-   if($trees.Count -gt $unregistered){Show-Line "  Protected worktrees: $($trees.Count-$unregistered)" Gray}
+   foreach($tree in ($trees | Select-Object -First 3)){
+    $name=$tree.Path.Substring((Join-Path $base 'worktrees').Length+1)
+    Show-Line "  Keeping $name - $($tree.Status)." Gray
+   }
+   if($trees.Count -gt 3){Show-Line "  Keeping $($trees.Count-3) more. Run worktrees for details." Gray}
   }
+  Show-Line ''
   if(!(Read-Continue)){Show-Line '  Cancelled.';return}
  }
  if($removableTrees.Count -and !$dry){
@@ -2072,13 +2108,19 @@ if($Mode -in 'clean','reset','simulate'){
   if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal.' Yellow}
   if($hasAuth){Show-Line '  auth.json is excluded from backup. Sign-in may be required.' Yellow}
   if($allTrees){Show-Line '  ALL selected. Local changes and unpushed work may be lost.' Yellow}
-  foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}
+  if($Interactive -and $selectedTrees.Count -gt 6){
+   Show-Line "  $($selectedTrees.Count) worktrees will be removed without backup." Yellow
+  }else{foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}}
   if($simulate){Show-Line '  Preview only. No files will change.' Cyan}
   else{Show-Line '  This will change your files.' Yellow}
  }
  if($reset){Show-Line ''}
  if((Read-Host "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
- if($simulate){foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"};Show-ResetSimulation;return}
+ if($simulate){
+  if($Interactive -and $selectedTrees.Count -gt 6){Show-Line "  Would remove $($selectedTrees.Count) worktrees."}
+  else{foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"}}
+  Show-ResetSimulation;return
+ }
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
  if($reset){
@@ -2127,8 +2169,9 @@ if($Mode -in 'clean','reset' -and $backup){Show-BackupResult $script:lastBackup}
 if($Mode -eq 'reset'){
  $failed=0
  foreach($tree in $selectedTrees){
-  try{Remove-ReviewedTree $tree $allTrees;Show-Line "  Removed worktree: $($tree.Path)" Green}
+  try{Remove-ReviewedTree $tree $allTrees;if(!$Interactive -or $selectedTrees.Count -le 6){Show-Line "  Removed worktree: $($tree.Path)" Green}}
   catch{$failed++;Show-Line "  Worktree removal not confirmed: $($tree.Path) / $($_.Exception.Message)" Yellow}
  }
+ if($Interactive -and $selectedTrees.Count -gt 6){Show-Line "  Removed $($selectedTrees.Count-$failed) worktrees."}
  if($failed){throw "Could not confirm $failed worktree removal(s)."}
 }

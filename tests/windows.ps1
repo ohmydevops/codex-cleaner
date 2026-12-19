@@ -196,6 +196,7 @@ $sample=@([regex]::Matches($examples,'    - (Check access|Sample \d)') | ForEach
 if($examples -notmatch 'Local automations: 5' -or $examples -match 'secret-example' -or $sample.Count -ne 3 -or @($sample | Sort-Object -Unique).Count -ne 3){throw 'Expected three distinct task names'}
 Remove-Item -LiteralPath $extraTasks
 Remove-Item -LiteralPath $archive,$index,$task
+$null=New-Item -ItemType Directory -Path "$env:CODEX_HOME\worktrees\return-stats" -Force
 
 $global:prompts=@()
 $result=Test-Menu @('2','r','','3','q')
@@ -237,11 +238,15 @@ foreach($screen in $trial,$review){
  $details=($screen -split 'Review local data')[-1]
  if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'Clears local history. Keeps project names, settings and tables'){throw 'Missing reset details'}
  if(!$details.Contains('Move projects out of Documents\Codex') -or !$details.Contains('Files in work and outputs may be deleted.')){throw 'Check the project warning before reset'}
- if($details -notmatch 'No removable worktrees' -or $details -match 'Default removes clean'){throw 'Empty worktree screen must be compact'}
+ if($details -notmatch 'Keeping return-stats - No Git worktree found' -or $details -notmatch 'No removable worktrees' -or $details -match 'Default removes clean'){throw 'Empty worktree screen must be compact'}
  if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
 }
 if($review -notmatch 'Review local data(.|\n)*Cancelled' -or $review -cmatch 'DRY RUN'){throw 'Expected real review and cancellation'}
 if((Test-Menu @('1','q','q')) -notmatch 'Cancelled'){throw 'Expected dry run cancellation'}
+# Review multiple pages without changing the reset selection.
+foreach($n in 1..7){$null=New-Item -ItemType Directory -Path "$env:CODEX_HOME\worktrees\example$n" -Force}
+$pages=Test-Menu @('1','','','v','n','p','','q','q')
+if($pages -notmatch 'Page 2 of 2' -or $pages -notmatch '8 entries' -or $pages -notmatch 'example7' -or $pages -notmatch 'Cancelled'){throw 'Worktree pagination failed'}
 $null=Test-Menu @('3','q')
 
 if(!(Test-Path $chat) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Menu preview changed files'}
