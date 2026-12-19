@@ -468,15 +468,24 @@ function Format-Size([double]$Value){
  while($Value -ge 1000 -and $u -lt 4){$u++; $Value/=1000}
  '{0:0.##} {1}' -f $Value,@('B','KB','MB','GB','TB')[$u]
 }
-function Test-Physical([string]$Path){
+function Test-Physical([string]$Path,[hashtable]$Issue=$null){
  try{
   $p=[IO.Path]::GetFullPath($Path)
   while($p){
-   if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){return $false}
+   if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){
+    if($null -ne $Issue){$Issue.Path=$p;$Issue.Reason='Link or reparse point. Cannot verify the scan location.'}
+    return $false
+   }
    $p=[IO.Path]::GetDirectoryName($p)
   }
   return $true
- }catch{return $false}
+ }catch{
+  if($null -ne $Issue){
+   $Issue.Path=if($p){$p}else{$Path}
+   $Issue.Reason='Cannot verify path attributes. '+$_.Exception.GetBaseException().Message
+  }
+  return $false
+ }
 }
 function Get-CodexProcess {
  Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'Codex','codex-desktop','codex-app','codex-app-server'}
@@ -1086,8 +1095,23 @@ function Show-Step($Label,$Index,$Total,$Path){
   if($Index -eq $Total){Write-Host ''}
  }else{Show-Line "  [$Label $Index/$Total] $Path"}
 }
+# Keep diagnostics bounded even when a whole tree is outside the reset rules.
+function Add-ScanIssue([string]$Path,[string]$Reason,[switch]$Reference,[switch]$Unsafe){
+ if($Reference){$state.Incomplete=$true}
+ if($Unsafe){$state.Unsafe=$true}
+ $state.IssueCount++
+ if($state.Issues.Count -lt 3){
+  $state.Issues+=("  $(Get-DisplayName $Reason)" + [Environment]::NewLine + "    $($Path -replace '[\p{Cc}\u202a-\u202e\u2066-\u2069]',' ')")
+ }
+}
+function Get-ScanReport([string]$Heading){
+ $lines=@($Heading)+$state.Issues
+ $remaining=$state.IssueCount-$state.Issues.Count
+ if($remaining -eq 1){$lines+="  ... and 1 more scan issue."}elseif($remaining -gt 1){$lines+="  ... and $remaining more scan issues."}
+ return $lines -join [Environment]::NewLine
+}
 function Assert-Plan {
- if($state.Incomplete -or $state.Unsafe){throw 'Incomplete scan. No changes allowed.'}
+ if($state.Incomplete -or $state.Unsafe){throw (Get-ScanReport 'Incomplete scan. No changes allowed.')}
  foreach($item in $plan){
   $f=[IO.FileInfo]::new($item.FullName)
   if(!(Test-Physical $f.FullName) -or !(Test-Target $f.FullName $reset) -or !$f.Exists -or $f.Length -ne $item.Length -or $f.LastWriteTimeUtc -ne $item.LastWriteTimeUtc -or $f.CreationTimeUtc -ne $item.CreationTimeUtc){throw "File changed or unsafe. $f"}
@@ -1981,7 +2005,7 @@ function Show-SpaceSummary([long]$Used,[long]$Recoverable){
  Show-Line $divider DarkGray
  Show-Line ('  {0,-40}{1,26}' -f 'Space used by Codex',(Format-Size $Used)) White
  Show-ResetBreakdown $Recoverable
- if($state.Unsafe){Show-Line '  Incomplete scan. Reset blocked.' Yellow}
+ if($state.Unsafe -or $state.Incomplete){Show-Line (Get-ScanReport '  Incomplete scan. Reset blocked.') Yellow}
  elseif($state.Partial){Show-Line '  Some folders could not be counted.' Yellow}
  Show-Line $divider DarkGray
 }
@@ -2132,13 +2156,13 @@ $chatInfo=@{}
 $deleteTasks=$false
 $sessionIndex=Join-Path $base 'session_index.jsonl'
 $summary=$Mode -eq 'dry-run' -and $Interactive
-$state=@{Kept=0L;Partial=$false;WalBytes=0L;Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false}
+$state=@{Kept=0L;Partial=$false;WalBytes=0L;Unsafe=$false;Skipped=0;Blocked=0;Incomplete=$false;Issues=@();IssueCount=0}
 $selected=@{'Browser cache'=!$NoWeb;'Code cache'=!$NoCode;'Desktop logs'=!$NoLogs;'Pasted images'=[bool]$Clipboard}
 $refs=@{}
 # Search raw filenames in bounded chunks. No transcript text is printed or stored.
 function Read-References([string]$Path){
  if($state.Incomplete){return}
- if($Path.EndsWith('.zst')){$state.Incomplete=$true;return}
+ if($Path.EndsWith('.zst')){Add-ScanIssue $Path 'Cannot check pasted image references in a compressed chat.' -Reference;return}
  $stream=$null
  try{
   $stream=[IO.File]::Open($Path,'Open','Read',[IO.FileShare]::ReadWrite)
@@ -2151,19 +2175,25 @@ function Read-References([string]$Path){
    }
    $tail=$chunk.Substring([Math]::Max(0,$chunk.Length-64))
   }
-  if($length -ne $stream.Length){$state.Incomplete=$true}
- }catch{$state.Incomplete=$true}finally{if($stream){$stream.Dispose()}}
+  if($length -ne $stream.Length){Add-ScanIssue $Path 'File size changed while checking image references. Close Codex and retry.' -Reference}
+ }catch{Add-ScanIssue $Path ('Cannot read image references. '+$_.Exception.GetBaseException().Message) -Reference}finally{if($stream){$stream.Dispose()}}
 }
 if($Clipboard){
  Show-Line '  Checking pasted image names against local chat data...' Cyan
  $buffer=New-Object byte[] 1048576
  $pattern=[regex]'(?i)codex-clipboard-[a-f0-9-]{36}\.png'
- if($custom -or !(Test-Physical $base)){$state.Incomplete=$true}
+ $issue=@{}
+ if($custom){Add-ScanIssue $base 'Custom storage settings prevent a complete image reference check.' -Reference}
+ elseif(!(Test-Physical $base $issue)){Add-ScanIssue $issue.Path $issue.Reason -Reference}
 }
 function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
  if(!$Root -or ![IO.Directory]::Exists($Root)){return}
  $critical=$Kind -in 'logs','web','chats' -or ($reset -and $Kind -eq 'home')
- if(!(Test-Physical $Root)){if($critical){$state.Unsafe=$true};$state.Skipped++;return}
+ $issue=@{}
+ if(!(Test-Physical $Root $issue)){
+  if($critical){Add-ScanIssue $issue.Path $issue.Reason -Unsafe}
+  $state.Skipped++;return
+ }
  $rootPath=[IO.Path]::GetFullPath($Root).TrimEnd('\')
  $scanDirs=@{}
  $todo=New-Object 'System.Collections.Generic.Stack[string]'
@@ -2172,7 +2202,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
   $dir=$todo.Pop()
   if($Kind -eq 'chats' -and ((Test-Path -LiteralPath "$dir\.git") -or (Test-Path -LiteralPath "$dir\.hg") -or (Test-Path -LiteralPath "$dir\.svn"))){continue}
   $checking=$Clipboard -and $Kind -eq 'home' -and ($dir -eq $rootPath -or $dir.Substring($rootPath.Length+1).Split('\')[0] -in 'sessions','archived_sessions','sqlite')
-  try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{if($checking){$state.Incomplete=$true};if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
+  try{$entries=([IO.DirectoryInfo]$dir).GetFileSystemInfos()}catch{
+   if($checking -or $critical){Add-ScanIssue $dir ('Cannot list folder. '+$_.Exception.GetBaseException().Message) -Reference:$checking -Unsafe:$critical}
+   $state.Skipped++;continue
+  }
   foreach($f in $entries){
    if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){
     if($summary -and !($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){
@@ -2183,8 +2216,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    }
    if(($reset -or $checking) -and $f -is [IO.FileInfo] -and $f.Name -match $protectedFilePattern -and ($checking -or $f.FullName -ne $loginPath)){continue}
    if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){
-    if($checking -and ($dir -ne $rootPath -or $f.Name -match '^(sessions|archived_sessions|sqlite)$|\.(sqlite|json)')){$state.Incomplete=$true}
-    if($critical -and $Kind -ne 'chats'){$state.Unsafe=$true};$state.Skipped++;continue
+    $reference=$checking -and ($dir -ne $rootPath -or $f.Name -match '^(sessions|archived_sessions|sqlite)$|\.(sqlite|json)')
+    $unsafe=$critical -and $Kind -ne 'chats'
+    if($reference -or $unsafe){Add-ScanIssue $f.FullName 'Link or reparse point. The scanner does not follow links.' -Reference:$reference -Unsafe:$unsafe}
+    $state.Skipped++;continue
    }
    $key=$Group
    $sub=$f.FullName.Substring($rootPath.Length+1)
@@ -2227,7 +2262,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    if($match -and $Kind -eq 'web'){
     $key=if($sub -match 'Code Cache\\'){'Code cache'}else{'Browser cache'}
    }
-   try{$n=$f.Length}catch{if($critical){$state.Unsafe=$true};$state.Skipped++;continue}
+   try{$n=$f.Length}catch{
+    if($critical){Add-ScanIssue $f.FullName ('Cannot read file size. '+$_.Exception.GetBaseException().Message) -Unsafe}
+    $state.Skipped++;continue
+   }
    $usage[$key]+=$n
    if($Top -and $key -in 'Local Codex chats','Archived local chats'){$largest.Add($f)}
    if($reset){
@@ -2258,7 +2296,10 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
      $totals[$label]+=$n
     }
     elseif($Kind -eq 'home' -or $match){
-     $state.Unsafe=$true
+     $reason=if($Kind -eq 'home' -and $sub -match '\.(sqlite|db)($|-)' -and $sub.Replace('\','/') -cnotin $profiles.Keys){
+      'Unrecognized database file. This version cannot safely reset it.'
+     }else{'Path does not match the allowed reset targets. File kept.'}
+     Add-ScanIssue $f.FullName $reason -Unsafe
     }
     if($Interactive -and !$Plain -and $progressTimer.ElapsedMilliseconds -ge 80 -and ![Console]::IsOutputRedirected){
      [Console]::Write([char]13+"  Scanning local files... $($plan.Count)  /  $key".PadRight(68))
@@ -2313,7 +2354,8 @@ if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
  if(!$dry){
-  Show-Line "  Scan complete. Found $($plan.Count) local files for review." Green
+  if($Mode -eq 'reset' -and ($state.Incomplete -or $state.Unsafe)){throw (Get-ScanReport 'Incomplete scan. No changes allowed.')}
+  Show-Line "  Found $($plan.Count) local files for review." Green
   if(!(Read-Continue)){Show-Line '  Cancelled.';return}
   Show-Phase 2 'Review local data'
  }
@@ -2380,7 +2422,7 @@ if($reset){
   }
  }
 
- if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
+ if($state.Unsafe -or $state.Incomplete){Show-Line (Get-ScanReport '  [!] Incomplete scan. Reset blocked.') Yellow}
 
  $trees=@()
  if(!$dry){
@@ -2469,7 +2511,8 @@ Show-Line '  Kept on disk: Codex chat history, archives and app settings.' Cyan
 Show-Line '  Project files stay intact, including uncommitted Git changes.' Cyan
 Show-Line '  No connection to ChatGPT or Codex Cloud.' DarkGray
 if($state.Blocked){Show-Line "  Kept $($state.Blocked) linked or unverified files." Yellow}
-if($state.Incomplete){Show-Line '  Reference check incomplete. All pasted images excluded.' Yellow}
+if($state.Incomplete){Show-Line (Get-ScanReport '  Reference check incomplete. All pasted images excluded.') Yellow}
+elseif($state.Unsafe){Show-Line (Get-ScanReport '  Incomplete scan. Cleanup blocked.') Yellow}
 elseif($Clipboard){Show-Line '  Local name check only. Other image references may exist.' Yellow}
 if($open){
  if($Mode -in 'scan','list'){Show-Line '  Codex appears open. Cleanup is locked.' Yellow}

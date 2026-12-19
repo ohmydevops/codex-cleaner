@@ -260,6 +260,32 @@ if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){t
 if(!(& $tool scan -NoCode -NoLogs -NoWeb -Plain | Select-String 'eligible    0 files')){throw 'Empty selection failed'}
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
+# Blockers must identify the offending path without exposing file contents.
+$unknown=Join-Path $env:CODEX_HOME 'state_999.sqlite'
+$compressed="$chat.zst"
+try{
+ [IO.File]::WriteAllText($unknown,'private-fixture-content')
+ foreach($interactive in $true,$false){
+  $report=& $tool dry-run -Interactive:$interactive -Plain | Out-String
+  if(!$report.Contains($unknown) -or $report -notmatch 'Unrecognized database file' -or $report -match 'private-fixture-content'){throw 'Missing database diagnostic'}
+ }
+ try{& $tool reset -Plain | Out-Null;throw 'Unknown database accepted'}catch{
+  if(!$_.Exception.Message.Contains($unknown) -or $_.Exception.Message -notmatch 'Incomplete scan. No changes allowed'){throw}
+ }
+ if(!(Test-Path $chat) -or !(Test-Path $unknown) -or (Test-Path "$root\.codex-cleaner-backups")){throw 'Blocked reset changed files'}
+ $extra=@(1..3 | ForEach-Object {Join-Path $env:CODEX_HOME "unknown_$_.sqlite"})
+ try{
+  foreach($path in $extra){[IO.File]::WriteAllText($path,'private-fixture-content')}
+  $report=& $tool dry-run -Plain | Out-String
+  if(([regex]::Matches($report,'Unrecognized database file')).Count -ne 3 -or $report -notmatch '1 more scan issue'){throw 'Expected bounded scan diagnostics'}
+ }finally{foreach($path in $extra){[IO.File]::Delete($path)}}
+ [IO.File]::WriteAllText($compressed,'private-fixture-content')
+ $report=& $tool scan -Clipboard -Plain | Out-String
+ if(!$report.Contains($compressed) -or $report -notmatch 'compressed chat' -or $report -match 'private-fixture-content'){throw 'Missing reference diagnostic'}
+}finally{
+ [IO.File]::Delete($unknown)
+ [IO.File]::Delete($compressed)
+}
 $mockTool="$root\space.ps1"
 $mock=[IO.File]::ReadAllText($tool).Replace('function Get-AvailableBytes($Location) {','function Get-AvailableBytes($Location) { $global:queries++; return $global:freeBytes;')
 [IO.File]::WriteAllText($mockTool,$mock)
