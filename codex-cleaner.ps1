@@ -1,7 +1,7 @@
 # Codex Cleaner | Windows PowerShell 5.1+ | no modules required
 [CmdletBinding()]
 param(
- [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate','chats')][string]$Mode='menu',
+ [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate','chats','worktrees')][string]$Mode='menu',
  [ValidateRange(1,3650)][int]$Days=30,
  [switch]$Interactive, [switch]$NoWeb, [switch]$NoCode, [switch]$NoLogs,
  [switch]$Clipboard, [switch]$Top, [switch]$Plain
@@ -14,6 +14,7 @@ if ($Mode -eq 'help') {
 
   menu    Show disk usage and available actions
   chats   List local chat names, archives, automations, projects and agents
+  worktrees  Inspect Git worktrees without changing files
   scan    Storage report only
   list    Preview all eligible paths
   clean   Preview, then type DELETE to remove those files permanently
@@ -39,6 +40,7 @@ if ($Mode -eq 'auto' -and ($Clipboard -or $Days -lt 30)) {throw 'Auto requires 3
 if (!$env:LOCALAPPDATA -or !$env:APPDATA -or !$env:USERPROFILE) {throw 'Use the Bash edition on macOS and Linux.'}
 $divider='  '+('-'*66)
 $script:lastBackup=$null
+$script:treeGit=$null
 $color = !$Plain -and !$env:NO_COLOR -and ![Console]::IsOutputRedirected
 function Show-Line([string]$Message,[string]$Tint='Gray'){
  if($color -and $Message -match '^  (.{23}|.{35})  ([#.]{16})  (.+)$'){
@@ -1338,10 +1340,183 @@ function Show-CatalogPages($Catalog,$Navigation,$Display){
  }
 }
 
+function Show-Phase($Number,$Title){
+ Show-Line ''
+ $badge=if($simulate){'DRY RUN'}else{'FULL RESET'}
+ Show-Line ('  STEP [{0}/5]  {1,-38} {2,14}' -f $Number,$Title,$badge) Cyan
+ Show-Line $divider DarkGray
+}
+
+# Keep Git diagnostics separate from machine-readable, NUL-delimited output.
+function Invoke-TreeGit($Directory,[string[]]$Arguments){
+ $info=[Diagnostics.ProcessStartInfo]::new()
+ if(!$script:treeGit){$script:treeGit=(Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source}
+ $info.FileName=$script:treeGit
+ $info.WorkingDirectory=$Directory
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+ foreach($key in @($info.EnvironmentVariables.Keys)){
+  if($key -like 'GIT_*'){$info.EnvironmentVariables.Remove($key)}
+ }
+ $info.EnvironmentVariables['GIT_TERMINAL_PROMPT']='0'
+ $info.EnvironmentVariables['GIT_NO_LAZY_FETCH']='1'
+ $info.Arguments='--no-optional-locks --no-replace-objects -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=NUL '+(($Arguments | ForEach-Object {
+  if($_ -match '["\r\n]'){throw 'Invalid Git argument'}
+  '"'+$_+'"'
+ }) -join ' ')
+ $proc=[Diagnostics.Process]::Start($info)
+ try{
+  $out=$proc.StandardOutput.ReadToEndAsync()
+  $err=$proc.StandardError.ReadToEndAsync()
+  if(!$proc.WaitForExit(30000)){$proc.Kill();throw 'Git timeout'}
+  if($proc.ExitCode -or $err.Result){throw 'Git check failed'}
+  return $out.GetAwaiter().GetResult().TrimEnd([char[]]"`r`n")
+ }finally{$proc.Dispose()}
+}
+
+function Get-TreeReport([string]$Path){
+ $row=[pscustomobject]@{Path=$Path;Branch='-';Head='';Main='';Status='Unknown';RemoteRef='';Push='Not verified';Eligible=$false;CanRemove=$false;HasChanges=$false;Size=0L;Records=@()}
+ try{
+  if(!(Test-Physical $Path)){$row.Status='Link or missing';return $row}
+  $marker=Join-Path $Path '.git'
+  if([IO.Directory]::Exists($marker)){$row.Status='Standalone repository';return $row}
+  if(![IO.File]::Exists($marker)){$row.Status='Unregistered folder';return $row}
+  if(!(Test-Physical $marker)){return $row}
+  $pointer=[IO.File]::ReadAllText($marker).TrimEnd()
+  if($pointer -notmatch '^gitdir: (.+)$'){return $row}
+  $admin=[IO.Path]::GetFullPath((Join-PathIfRelative $Path $Matches[1]))
+  if($admin -notmatch '^([A-Za-z]:\\.+)\\\.git\\worktrees\\[^\\]+$'){return $row}
+  $row.Main=$Matches[1]
+  if($row.Main.StartsWith("$Path\",[StringComparison]::OrdinalIgnoreCase)){return $row}
+  if(!(Test-Physical "$admin\gitdir")){$row.Status='Dangling? Missing or inaccessible Git metadata';return $row}
+  $back=[IO.File]::ReadAllText("$admin\gitdir").TrimEnd()
+  if([IO.Path]::GetFullPath((Join-PathIfRelative $admin $back)) -ne $marker){$row.Status='Dangling: broken backlink';return $row}
+  $raw=Invoke-TreeGit $row.Main @('worktree','list','--porcelain','-z')
+  $row.Records=@($raw -split '\x00\x00' | Where-Object {$_})
+  $matchesHere=@($row.Records | Where-Object {($_.Split([char]0)[0].Substring(9).Replace('/','\')) -eq $Path})
+  if($matchesHere.Count -ne 1){$row.Status='Dangling: unregistered';return $row}
+  $fields=$matchesHere[0].Split([char]0)
+  $row.Head=([string]($fields -cmatch '^HEAD [a-f0-9]{40,64}$')) -replace '^HEAD ',''
+  if(!$row.Head){return $row}
+  $detached=$fields -contains 'detached'
+  $row.Branch=if($detached){'Detached HEAD'}else{([string]($fields -cmatch '^branch refs/heads/')) -replace '^branch refs/heads/',''}
+  $issues=[Collections.Generic.List[string]]::new()
+  if($fields -match '^locked( |$)'){$issues.Add('Locked')}
+  if($fields -match '^prunable( |$)'){$issues.Add('Dangling / prunable')}
+  $row.Status=(@($issues)+@('Unknown')) -join ', '
+  $top=Invoke-TreeGit $Path @('rev-parse','--show-toplevel')
+  if($top.Replace('/','\') -ne $Path -or !(Test-Physical $row.Main)){return $row}
+  # Use the reviewed commit even when HEAD is detached or has no upstream.
+  $refs=Invoke-TreeGit $Path @('for-each-ref',"--contains=$($row.Head)",'--format=%(refname)','refs/heads','refs/remotes','refs/tags')
+  $remoteRefs=@(($refs -split '\r?\n') -cmatch '^refs/remotes/[^/]+/(?!HEAD$).+')
+  if($remoteRefs.Count){
+   $row.RemoteRef=$remoteRefs[0]
+   $row.Push='Pushed'
+  }else{
+   $row.Push='Unpushed'
+   if($detached -and !$refs){$issues.Add('Dangling: no branch or tag')}
+  }
+  if(!$detached -and !$row.Branch){$issues.Add('Unknown HEAD')}
+  $changes=Invoke-TreeGit $Path @('status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none')
+  if($changes -match '(^|\x00)\?\? '){$issues.Add('Untracked')}
+  if($changes -match '(^|\x00)[ MADRCUT][ MADRCUT] '){$issues.Add('Dirty')}
+  if($changes -and !$issues.Count){$issues.Add('Dirty')}
+  $row.HasChanges=[bool]$changes
+  $files=Invoke-TreeGit $Path @('ls-files','-v','--stage','-z')
+  if($files -cmatch '(^|\x00)(?=.)(?!H (100644|100755) )'){$issues.Add('Special index or submodule')}
+  foreach($item in 'rebase-apply','rebase-merge','sequencer','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','BISECT_START','index.lock'){
+   if(Test-Path -LiteralPath "$admin\$item"){$issues.Add('Operation in progress');break}
+  }
+  if($PWD.Path.StartsWith("$Path\",[StringComparison]::OrdinalIgnoreCase) -or $PWD.Path -eq $Path -or ([string]$PSScriptRoot).StartsWith("$Path\",[StringComparison]::OrdinalIgnoreCase) -or $PSScriptRoot -eq $Path){$issues.Add('In use')}
+  if((Invoke-TreeGit $Path @('rev-parse','HEAD')) -cne $row.Head){return $row}
+  $row.Status=if($issues.Count){$issues -join ', '}else{'Clean'}
+  # All may discard local work, but never overrides locks or failed checks.
+  $row.CanRemove=(@($issues | Where-Object {$_ -notin 'Dirty','Untracked','Dangling: no branch or tag'}).Count -eq 0)
+  $row.Eligible=($row.CanRemove -and !$issues.Count -and !$changes -and $row.Push.Equals('Pushed'))
+ }catch{$row.Eligible=$false}
+ return $row
+}
+
+function Join-PathIfRelative($Parent,$Child){
+ if([IO.Path]::IsPathRooted($Child)){return $Child}
+ Join-Path $Parent $Child
+}
+
+function Get-CodexWorktrees {
+ $root=Join-Path $base 'worktrees'
+ if(!(Test-Physical $root)){return}
+ $seen=@{}
+ foreach($dir in Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue){
+  $paths=@()
+  if((Test-Physical $dir.FullName) -and !(Test-Path -LiteralPath "$($dir.FullName)\.git")){
+   $paths=@(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
+    (Test-Physical $_.FullName) -and (Test-Path -LiteralPath "$($_.FullName)\.git")
+   })
+  }
+  if(!$paths.Count){$paths=@($dir)}
+  foreach($entry in $paths){
+   $row=Get-TreeReport $entry.FullName
+   $row.Size=Measure-KeptFolder $entry.FullName
+   $row
+   foreach($record in $row.Records){
+    if($record -notmatch '\x00prunable( |\x00|$)'){continue}
+    $missing=$record.Split([char]0)[0].Substring(9).Replace('/','\')
+    if(!$missing.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or $seen[$missing] -or (Test-Path -LiteralPath $missing)){continue}
+    $seen[$missing]=$true
+    [pscustomobject]@{Path=$missing;Branch='-';Status='Dangling / prunable';Push='Missing checkout';Eligible=$false;CanRemove=$false;HasChanges=$false;Size=0L}
+   }
+  }
+ }
+}
+
+function Show-TreeReport($Rows){
+ if($Mode -notin 'reset','simulate'){Show-Line '  GIT WORKTREES' Cyan}
+ if(!$Rows.Count){Show-Line '  No worktrees found.';return}
+ $layout='  {0,-19} {1,-12} {2,-12} {3,10}   {4,-6}'
+ Show-Line ($layout -f 'WORKTREE','STATE','REMOTE','SIZE','DEFAULT') White
+ Show-Line $divider DarkGray
+ foreach($row in $Rows){
+  $name=$row.Path.Substring((Join-Path $base 'worktrees').Length+1)
+  $label=if($name.Length -gt 19){$name.Substring(0,16)+'...'}else{$name}
+  $status=($row.Status -split ', ')[0]
+  if($row.Status -like '*Dangling*'){$status='Dangling'}
+  elseif($status.Length -gt 12){$status='Check'}
+  $remote=($row.Push -split ' or ')[0]
+  if($remote.Length -gt 12){$remote='Unknown'}
+  $tag=if($row.Eligible){'REMOVE'}elseif($row.CanRemove){'KEEP'}else{'KEEP*'}
+  $tint=if($row.Eligible){'Yellow'}else{'Gray'}
+  Show-Line ($layout -f $label,$status,$remote,(Format-Size $row.Size),$tag) $tint
+  $details=@()
+  if($label -ne $name){$details+=$name}
+  if($row.Branch -eq 'Detached HEAD'){$details+='Detached HEAD'}
+  elseif($row.Branch -notin '-','Detached HEAD',(Split-Path -Leaf $name)){$details+="Branch: $($row.Branch)"}
+  if($status -ne $row.Status){$details+=$row.Status}
+  if($remote -ne $row.Push){$details+=$row.Push}
+  if($details.Count){Show-Line ('    '+($details -join '  |  ')) DarkGray}
+ }
+ Show-Line $divider DarkGray
+ Show-Line '  Default removes clean worktrees with HEAD on a remote branch.' White
+ Show-Line '  Detached HEAD counts. Remote status uses local refs, no fetch.' Gray
+ if(@($Rows | Where-Object {!$_.CanRemove}).Count){Show-Line '  KEEP* stays protected even if you choose All.' Yellow}
+}
+
+function Remove-ReviewedTree($Row,[bool]$All){
+ $now=Get-TreeReport $Row.Path
+ if(!$now.CanRemove -or (!$All -and !$now.Eligible) -or $now.Main -ne $Row.Main -or
+    $now.Head -cne $Row.Head -or $now.Branch -cne $Row.Branch -or $now.RemoteRef -cne $Row.RemoteRef -or
+    $now.Status -cne $Row.Status -or $now.HasChanges -ne $Row.HasChanges -or (Test-Open)){throw 'Worktree changed or busy'}
+ $gitArgs=@('worktree','remove')
+ if($All -and $now.HasChanges){$gitArgs+='--force'}
+ $null=Invoke-TreeGit $now.Main ($gitArgs+@('--',$now.Path))
+}
+
 function Show-ResetBreakdown([long]$Recoverable){
  Show-Line ('  {0,-40}{1,26}' -f 'Space you can free',"Up to $(Format-Size $Recoverable)") Green
  Show-Line $divider DarkGray
- if(!$totals.Count){Show-Line '  Nothing to reset.';return}
+ if(!$totals.Count){Show-Line '  No local data files selected.';return}
  $maxSize=[long]1
  foreach($n in $totals.Values){$maxSize=[math]::Max($maxSize,[long]$n)}
  foreach($k in ($totals.Keys | Sort-Object {$totals[$_]} -Descending)){
@@ -1384,6 +1559,7 @@ public static extern bool SetConsoleMode(System.IntPtr h, int mode);
  }catch{} # Some hosts have no Win32 console.
 }
 $progressTimer=[Diagnostics.Stopwatch]::StartNew()
+if($Mode -eq 'worktrees'){Show-TreeReport @(Get-CodexWorktrees);return}
 if($Mode -eq 'chats'){Show-LocalCatalog;return}
 if($Mode -eq 'menu'){
  $entry=$MyInvocation.MyCommand.ScriptBlock
@@ -1651,6 +1827,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
 }
 if($reset){
  $Clipboard=$false
+ if($Mode -in 'reset','simulate'){Show-Phase 1 'Scan local storage'}
  if($summary){
   $versions="$(Get-DesktopLabel)   |   $(Get-CliLabel)"
   Show-Line ('  {0,-15}{1,51}' -f 'CODEX CLEANER',$versions) Cyan
@@ -1682,6 +1859,10 @@ foreach($k in $usage.Keys){$sum+=$usage[$k];$max=[math]::Max($max,[long]$usage[$
 if($reset){
  if($Interactive -and !$Plain -and ![Console]::IsOutputRedirected){[Console]::Write([char]13+(' '*68)+[char]13)}
  $dry=$Mode -eq 'dry-run'
+ if(!$dry){
+  Show-Line "  Scan complete. Found $($plan.Count) local files for review." Green
+  Show-Phase 2 'Review local data and automations'
+ }
  $stateTargets=$dbTargets+$jsonTargets
  if(!$summary -and !$custom -and !$open){
   foreach($task in (Read-LocalTasks)){Add-ResetTask $task}
@@ -1757,13 +1938,43 @@ if($reset){
 
  if($state.Unsafe -and !$open){Show-Line '  [!] Incomplete scan. Reset blocked.' Yellow}
 
+ $trees=@()
+ if(!$dry){Show-Phase 3 'Review Git worktrees'}
+ if(!$custom){$trees=@(Get-CodexWorktrees)}
+ Show-TreeReport $trees
+ $eligibleTrees=@($trees | Where-Object Eligible)
+ $selectedTrees=@()
+ $removableTrees=@($trees | Where-Object CanRemove)
+ $allTrees=$false
+ if($removableTrees.Count -and !$dry){
+  Show-Line ''
+  Show-Line "  [Enter] Default   Remove $($eligibleTrees.Count) as shown above" Cyan
+  Show-Line "  [A]     All       Remove all $($removableTrees.Count) unprotected worktrees" Yellow
+  Show-Line '  [K]     Keep all  Skip worktree removal' White
+  Show-Line '  Removal includes ignored files. Worktrees are outside the backup.' Yellow
+  $answer=Read-Host '  Worktrees [Enter/A/K]    [Q] Cancel'
+  if($null -eq $answer){return}
+  if($answer -in '','d','y','yes'){$selectedTrees=$eligibleTrees}
+  elseif($answer -eq 'a'){
+   Show-Line '  ALL can discard local changes, untracked files and unpushed work.' Yellow
+   Show-Line '  Detached commits may become unreachable. No worktree backup.' Yellow
+   if((Read-Host '  Type ALL to select all unprotected worktrees or Enter to cancel') -cne 'ALL'){Show-Line '  Cancelled.';return}
+   $allTrees=$true
+   $selectedTrees=$removableTrees
+  }elseif($answer -notin 'k','n','no'){Show-Line '  Cancelled.';return}
+ }
+ if(!$dry -and $trees.Count){
+  Show-Line ("  Selected for removal: {0}    Keeping: {1}" -f $selectedTrees.Count,($trees.Count-$selectedTrees.Count)) Cyan
+ }
+ foreach($tree in $selectedTrees){$bytes+=$tree.Size}
+
  if($dry){
   $i=0
   foreach($f in $plan){$i++;$label=if($stateTargets.ContainsKey($f.FullName)){'Would clear history'}else{'Would remove'};Show-Step $label $i $plan.Count $f.FullName}
   Show-Line '  Preview complete. No files changed. No backup created.' Green
   return
  }
- if(!$plan.Count){return}
+ if(!$plan.Count -and !$selectedTrees.Count){return}
  if($state.Skipped){Show-Line "  Skipped links or unreadable entries: $($state.Skipped)" Yellow}
 }else{
 $rule='  '+('-'*64)
@@ -1799,13 +2010,13 @@ if($Top){
  Show-Line '  Largest chat files  /  read only' Cyan
  foreach($f in ($largest | Sort-Object Length -Descending | Select-Object -First 5)){Show-Line ("  {0,10}  {1}" -f (Format-Size $f.Length),$f.FullName)}
 }
-if($Mode -eq 'scan'){return}
+if($Mode -eq 'scan'){Show-TreeReport @(Get-CodexWorktrees);return}
 if($Clipboard){Show-Line '  Pasted images may be referenced by old chats. Review them first.' Yellow}
 if($Mode -ne 'auto'){foreach($f in $plan){Show-Line ("  {0,10}  {1}" -f (Format-Size $f.Length),$f.FullName)}}
 if($Mode -eq 'list' -or !$plan.Count){return}
 }
 if($open){throw 'Close Codex first. No files removed.'}
-if($reset){Show-Line $divider DarkGray}
+if($reset){Show-Phase 4 'Choose backup for local Codex data'}
 if($simulate -and (Test-Open)){
  # Live files change during a preview. The real reset rebuilds and checks its own plan.
  Show-Line '  Close Codex and its CLI before a real reset.' Yellow
@@ -1824,24 +2035,37 @@ if($simulate -and (Test-Open)){
 if($Mode -in 'clean','reset','simulate'){
  $backupItems=@($plan | Where-Object {$_.Name -notmatch $protectedFilePattern})
  $backup=$false
+ if($reset -and !$backupItems.Count){Show-Line '  No local files eligible for backup.'}
  if($backupItems.Count){
+  if($reset){Show-Line ("  {0} files eligible for backup  /  {1}" -f $backupItems.Count,(Format-Size $backupBytes)) White}
   Show-BackupInfo
+  Show-Line ''
   $answer=Read-Host '  Back up files first? [Y/n]    [Q] Cancel'
   if($answer -notin '','y','yes','n','no'){Show-Line '  Cancelled.';return}
   $backup=$answer -notin 'n','no'
  }
- if(!$backup){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
+ if(!$backup -and $plan.Count){Show-Line '  No backup. You cannot undo this removal with Codex Cleaner.' Yellow}
  $word=if($reset){'RESET'}else{'DELETE'}
  $action=if($backup){'Back up first, then reset'}else{'Permanently delete'}
  if(!$reset -and $backup){$action='Back up first, then delete'}
  if($reset -and !$backup){$action='Reset without backup'}
  if($reset){
+  Show-Phase 5 'Confirm reset'
+  $backupLabel=if($backup){'Yes'}elseif($backupItems.Count){'No'}else{'Not applicable'}
+  $line='  {0,-24} {1}'
+  Show-Line ($line -f 'Local files',$plan.Count) White
+  Show-Line ($line -f 'Backup of local data',$backupLabel) White
+  Show-Line ($line -f 'Worktrees',"$($selectedTrees.Count) remove  /  $($trees.Count-$selectedTrees.Count) keep") White
+  Show-Line ($line -f 'Total selected',(Format-Size $bytes)) Cyan
   Show-Line $divider DarkGray
+  if($allTrees){Show-Line '  ALL selected. Local changes and unpushed work may be lost.' Yellow}
+  foreach($tree in $selectedTrees){Show-Line "  Remove without backup: $($tree.Path)" Yellow}
   if($simulate){Show-Line '  DRY RUN   /   No files will change.' Cyan}
   else{Show-Line '  FULL RESET   /   This will change your files.' Yellow}
  }
+ if($reset){Show-Line ''}
  if((Read-Host "  ${action}? Type $word") -cne $word){Show-Line '  Cancelled.';return}
- if($simulate){Show-ResetSimulation;return}
+ if($simulate){foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"};Show-ResetSimulation;return}
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
  if($reset){
@@ -1887,3 +2111,11 @@ if($stateTargets.Count){Show-Line "  Cleared history in $($stateTargets.Count) f
 Show-Line "  Removed $removed files / $(Format-Size $bytes). Skipped $($plan.Count-$removed-$stateTargets.Count)." Green
 if(($removed+$stateTargets.Count) -ne $plan.Count){exit 2}
 if($Mode -in 'clean','reset' -and $backup){Show-BackupResult $script:lastBackup}
+if($Mode -eq 'reset'){
+ $failed=0
+ foreach($tree in $selectedTrees){
+  try{Remove-ReviewedTree $tree $allTrees;Show-Line "  Removed worktree: $($tree.Path)" Green}
+  catch{$failed++;Show-Line "  Worktree removal not confirmed: $($tree.Path) / $($_.Exception.Message)" Yellow}
+ }
+ if($failed){throw "Could not confirm $failed worktree removal(s)."}
+}

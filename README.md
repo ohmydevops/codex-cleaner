@@ -23,6 +23,8 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 Choose **1 · Dry run** to preview the reset. You can leave Codex open. No files change.
 
 > [!WARNING]
+> On Windows, reset offers to remove clean, pushed worktrees by default. Choose **K** to keep them. Worktrees and their ignored files have no backup.
+>
 > Before a **[full reset](docs/usage.md#full-reset)**, move important projects out of `work` and `outputs` under `Documents\Codex`. A reset removes local chats and files in those folders. It deletes `auth.json` without a backup.
 
 ![Windows menu showing disk usage by folder and estimated space savings](docs/preview.svg)
