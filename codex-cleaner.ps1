@@ -76,14 +76,15 @@ function Get-InsideDatabaseRoot {
  }
  return $root
 }
-function Show-LongestChat([switch]$AllPaths) {
- $limit=if($AllPaths){[int]::MaxValue}else{8}
+function Show-LongestChat([switch]$AllPaths, $View, [switch]$Details) {
+ $Details=$Details -or $AllPaths
  $root=Get-InsideDatabaseRoot
  $sql=@{
   'Recorded file changes'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(j.value,'`$.path') AS path FROM thread_items i,json_each(i.item_json,'`$.changes') j WHERE i.thread_id='@id' AND i.item_type='fileChange')"
   'Viewed images'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.path') AS path FROM thread_items WHERE thread_id='@id' AND item_type='imageView')"
   'Command folders'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.cwd') AS path FROM thread_items WHERE thread_id='@id' AND item_type='commandExecution')"
   'Related agents'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.agentThreadId') AS path FROM thread_items WHERE thread_id='@id' AND item_type='subAgentActivity')"
+  chatName="SELECT json_group_array(json_object('name',name)) FROM threads WHERE id='@id'"
   rank="SELECT json_group_array(json_object('id',id,'n',n)) FROM (SELECT thread_id AS id,count(*) AS n FROM thread_items WHERE item_type='userMessage' GROUP BY thread_id)"
   candidates="SELECT json_group_array(json_object('id',id,'updated',updated_at,'path',rollout_path,'cwd',cwd)) FROM (SELECT id,updated_at,rollout_path,cwd FROM threads WHERE archived=0 AND coalesce(source,'') NOT LIKE '%subagent%')"
   att="SELECT json_group_array(json_object('n',n)) FROM (SELECT count(*) AS n FROM thread_attachments WHERE thread_id='@id')"
@@ -115,32 +116,74 @@ function Show-LongestChat([switch]$AllPaths) {
   if($null -eq $value){$value='Unavailable'}
   Show-Line ('    {0,-23} {1}' -f $label,$value)
  }
- Show-Line '  Longest non-archived chat by your message count' Cyan
+ Show-Line '  Your biggest chat  /  By messages you sent' Cyan
  $id=''
  try{
   $counts=@{}
   foreach($row in (Read-ChatData thread_history rank)){$counts[$row.id]=[long]$row.n}
-  $chat=Read-ChatData state candidates | Where-Object {$counts[$_.id] -gt 0} |
+  $chat=Read-ChatData state candidates | Where-Object {$counts[$_.id] -gt 0 -and (!$View.id -or $_.id -eq $View.id)} |
    Sort-Object @{Expression={$counts[$_.id]};Descending=$true},@{Expression={[long]$_.updated};Descending=$true},id | Select-Object -First 1
  }catch{Show-Line '  Cannot compare chats. Check the state and history databases.' Yellow;return}
  if(!$chat){Show-Line '  No indexed chat with user messages found.';return}
  $id=$chat.id
  if($id -notmatch '^[a-f0-9-]{36}$'){Show-Line '  Unknown chat ID format.' Yellow;return}
  $date=[DateTimeOffset]::FromUnixTimeSeconds([long]$chat.updated).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss')
- Show-Line "  Updated  $date    Your messages  $($counts[$id])"
- Show-Line "  Chat ID  $id"
+ if($View){$View.id=$id}
+ if(!$Details){
+  # The title column may be the first prompt. Use the same names as My chats.
+  $name=''
+  try{$name=Get-DisplayName (Read-ChatData state chatName).name}catch{}
+  if(!$name){
+   $idx=Join-Path $base 'session_index.jsonl'
+   try{
+    if(Test-Physical $idx){
+     foreach($line in [IO.File]::ReadLines($idx)){
+      if(!$line.Contains($id)){continue}
+      try{$row=ConvertFrom-Json -InputObject $line}catch{continue}
+      if($row.id -eq $id -and $row.thread_name){$name=Get-DisplayName $row.thread_name}
+     }
+    }
+   }catch{}
+  }
+  if(!$name){$name='Untitled chat'}
+  if($View -and !$View.display){$View.display=New-CatalogDisplay $name}
+  Show-Line "  $(Format-CatalogText $name $View.display)" White
+  Show-Line "  Last updated  $date"
+  Show-Line $divider DarkGray
+  Show-Line '  Conversation' White
+  Show-Line ('    {0,-23} {1}' -f 'Messages you sent',$counts[$id])
+  try{
+   $totals=@{}
+   foreach($item in (Read-ChatData thread_history items)){$totals[$item.kind]=[long]$item.n}
+   Show-Line ('    {0,-23} {1}' -f 'Messages from Codex',[long]$totals.agentMessage)
+   Show-ChatCount thread_history turns 'Turns'
+   Show-Line $divider DarkGray
+   Show-Line '  What Codex did' White
+   $actions=[ordered]@{commandExecution='Commands run';fileChange='File change events';webSearch='Web searches';imageGeneration='Image generations';imageView='Images viewed';mcpToolCall='MCP tool calls';subAgentActivity='Subagent events'}
+   $shown=0
+   foreach($kind in $actions.Keys){
+    if($totals[$kind]){Show-Line ('    {0,-23} {1}' -f $actions[$kind],$totals[$kind]);$shown++}
+   }
+   if(!$shown){Show-Line '    No matching actions recorded.'}
+  }catch{Show-Line '    Activity unavailable.'}
+ }else{
+  Show-Line "  Updated  $date    Your messages  $($counts[$id])"
+ }
+ if($Details){Show-Line "  Chat ID  $id"}
  $cwd=([string]$chat.cwd) -replace '^\\\\\?\\',''
- Show-Line "  Folder   $(Get-DisplayName $cwd)"
+ if($Details){Show-Line "  Folder   $(Get-DisplayName $cwd)"}
  Show-Line $divider DarkGray
  Show-Line '  Chat file' Cyan
  $path=([string]$chat.path) -replace '^\\\\\?\\',''
- Show-Line "  $(Get-DisplayName $path)"
+ if($Details){Show-Line "  $(Get-DisplayName $path)"}
  $sessions=(Join-Path $base 'sessions')+'\'
  if($path.StartsWith($sessions,[StringComparison]::OrdinalIgnoreCase) -and $path.Substring($sessions.Length) -match ('^(\d{2,4}\\)*rollout-[\w.-]+-'+$id+'\.jsonl(\.zst)?$') -and (Test-Physical $path)){
   Show-Line "  Size  $(Format-Size ([IO.FileInfo]$path).Length)"
  }else{Show-Line '  File missing or not verified.' Yellow}
+ if(!$Details){return}
  Show-Line $divider DarkGray
- Show-Line "  $(Get-DisplayName $root)" Cyan
+ Show-Line '  SQLite records for this chat' Cyan
+ Show-Line "  $(Get-DisplayName $root)"
  Show-Line "  $([IO.Path]::GetFileName($files.state.path))" White
  Show-ChatCount state att 'Attachment records'
  if($files.thread_history){
@@ -172,8 +215,7 @@ function Show-LongestChat([switch]$AllPaths) {
   $paths=@($media | Where-Object {$_.path -and $_.path -ne '[embedded image]'} | Select-Object -ExpandProperty path -Unique)
   $embedded=@($media | Where-Object path -eq '[embedded image]').Count
   Show-Line "  Embedded  $embedded     File paths  $($paths.Count)"
-  foreach($p in ($paths | Select-Object -First $limit)){Show-Line "    $(Get-DisplayName $p)"}
-  if($paths.Count -gt $limit){Show-Line "    ... and $($paths.Count-8) more"}
+  if($AllPaths){foreach($p in $paths){Show-Line "    $(Get-DisplayName $p)"}}
  }catch{Show-Line '  Image details unavailable.'}
  Show-Line $divider DarkGray
  Show-Line '  Git workspace today' Cyan
@@ -206,6 +248,7 @@ function Show-LongestChat([switch]$AllPaths) {
    if($AllPaths){foreach($entry in $entries){Show-Line "      $(Get-DisplayName $entry.path)"}}
   }catch{Show-Line "    $label unavailable"}
  }
+ if(!$AllPaths){return}
  foreach($rel in 'generated_images','plans','attachments','thread-writer-locks'){
   $target=Join-Path $base "$rel\$id"
   if($rel -eq 'thread-writer-locks'){$target+='.lock'}
@@ -240,7 +283,7 @@ function Show-LongestChat([switch]$AllPaths) {
   if(Test-Physical $out){
    Show-Line $divider DarkGray
    Show-Line "  Workspace files  $(Get-DisplayName $out)" Cyan
-   Get-ChildItem -LiteralPath $out -File -ErrorAction SilentlyContinue | Select-Object -First $limit | ForEach-Object {Show-Line "    $(Get-DisplayName $_.Name)"}
+   Get-ChildItem -LiteralPath $out -File -ErrorAction SilentlyContinue | ForEach-Object {Show-Line "    $(Get-DisplayName $_.Name)"}
   }
  }
 }
@@ -340,6 +383,7 @@ function Show-Inside {
 +@OUTPUT@
 -
 !Want to see details for your biggest chat?
++Type L and press Enter to see the overview.
  We pick the non-archived chat where you sent the most messages.
 '@
  )
@@ -386,17 +430,29 @@ function Show-Inside {
   }
   if(!$paging){$index++;continue}
   $prompt=if($index -eq 0){'  [Enter] Where did it go?   [Q] Exit'}
-          else{'  [L] Show details   [P] Previous   [Enter] Finish   [Q] Exit'}
+          else{'  [L] Chat overview   [P] Previous   [Enter] Finish   [Q] Exit'}
   $key=if($tourInput.choice){[string]$tourInput.choice}else{Read-CleanerChoice $prompt}
   if($null -eq $key -or $key -eq 'q'){return}
   if($index -eq 1 -and $key -eq 'l'){
    try{Clear-Host}catch{}
-   try{Show-LongestChat}catch{Show-Line '  Chat details unavailable.' Yellow}
-   $back=Read-CleanerChoice '  [A] All paths   [Enter] Back   [Q] Exit'
-   if($back -eq 'a'){
-    try{Show-LongestChat -AllPaths}catch{Show-Line '  Chat details unavailable.' Yellow}
-    $back=Read-CleanerChoice '  [Enter] Back   [Q] Exit'
-   }
+   $view=@{}
+   do{
+    try{
+     try{Show-LongestChat -View $view}catch{Show-Line '  Chat details unavailable.' Yellow}
+     $back=if($view.id){Read-CleanerChoice '  [D] Full details   [Enter] Back   [Q] Exit'}else{Read-CleanerChoice '  [Enter] Back   [Q] Exit'}
+    }finally{if($view.display){$view.display.Dispose();$view.display=$null}}
+    if(!$view.id -or $back -ne 'd'){break}
+    try{Clear-Host}catch{}
+    try{Show-LongestChat -Details -View $view}catch{Show-Line '  Chat details unavailable.' Yellow}
+    $back=Read-CleanerChoice '  [A] All paths   [Enter] Overview   [Q] Exit'
+    if($back -eq 'a'){
+     try{Clear-Host}catch{}
+     try{Show-LongestChat -AllPaths -View $view}catch{Show-Line '  Chat details unavailable.' Yellow}
+     $back=Read-CleanerChoice '  [Enter] Overview   [Q] Exit'
+    }
+    if($null -eq $back -or $back -eq 'q'){return}
+    try{Clear-Host}catch{}
+   }while($true)
    if($null -eq $back -or $back -eq 'q'){return}
    continue
   }

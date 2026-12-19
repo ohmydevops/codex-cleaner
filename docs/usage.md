@@ -51,7 +51,7 @@ Close Codex and its CLI before **2** (real reset) or **3** (restore). The VS Cod
 
 ### How does Codex store your data?
 
-Press **I** in either menu or run `./codex-cleaner.ps1 inside` on Windows or `bash codex-cleaner.sh inside` on macOS and Linux. The coffee example follows a two-turn CLI chat. Press Enter during typing to reveal the page immediately. On page two, **L** inspects the non-archived chat with the most indexed user messages, excluding subagents. Ties favor the most recently updated chat. The report shows local paths, counts and image references without displaying message text. The regular menu still runs its storage preview.
+Press **I** in either menu or run `./codex-cleaner.ps1 inside` on Windows or `bash codex-cleaner.sh inside` on macOS and Linux. The coffee example follows a two-turn CLI chat. Press Enter during typing to reveal the page immediately. On page two, **L** inspects the non-archived chat with the most indexed user messages, excluding subagents. Ties favor the most recently updated chat. The overview shows the chat title. Press **D** for storage details without the title, then **A** for all paths. The regular menu still runs its storage preview.
 
 **Enter** advances, **P** goes back and **Q** exits the tour.
 

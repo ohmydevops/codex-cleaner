@@ -60,7 +60,7 @@ fi
 # Match local schema names to the observed two-turn CLI example.
 inside_databases(){
  local root=${CODEX_SQLITE_HOME:-$home_path} file found=0
- if command -v python3 >/dev/null && python3 -I - "$home_path" "$root" "${1:-schema}" 2>/dev/null <<'PY'
+ if command -v python3 >/dev/null && python3 -I - "$home_path" "$root" "${1:-schema}" "${2:-}" 2>/dev/null <<'PY'
 import os, re, sqlite3, sys
 from pathlib import Path
 from contextlib import closing
@@ -75,7 +75,8 @@ if not os.environ.get("CODEX_SQLITE_HOME") and not config.is_symlink():
             root = home / Path(setting).expanduser()
     except (ImportError, OSError, ValueError):
         pass
-if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
+if len(sys.argv)>3 and sys.argv[3] in ("longest","details","all"):
+    details=sys.argv[3]!="longest"
     full=sys.argv[3]=="all"
     import datetime, unicodedata
     def clean(value):
@@ -97,11 +98,11 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
             db.execute("PRAGMA trusted_schema=OFF")
             return db.execute(sql,args).fetchall()
     errors = (OSError,ValueError,KeyError,sqlite3.Error)
-    print("  Longest non-archived chat by your message count")
+    selected=sys.argv[4] if len(sys.argv)>4 else ""
     try:
         counts = dict(query("thread_history","SELECT thread_id AS id,count(*) AS n FROM thread_items WHERE item_type='userMessage' GROUP BY thread_id"))
         chats = query("state","SELECT id,updated_at,rollout_path,cwd FROM threads WHERE archived=0 AND coalesce(source,'') NOT LIKE '%subagent%'")
-        rows = [r for r in chats if counts.get(r[0]) and re.fullmatch(r"[a-fA-F0-9-]{36}",r[0])]
+        rows = [r for r in chats if (not selected or r[0]==selected) and counts.get(r[0]) and re.fullmatch(r"[a-fA-F0-9-]{36}",r[0])]
     except errors:
         print("  Cannot compare chats. Check the state and history databases.")
         sys.exit()
@@ -109,11 +110,47 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
         print("  No indexed chat with user messages found.")
         sys.exit()
     chat,updated,path,cwd = min(rows,key=lambda r:(-counts[r[0]],-r[1],r[0]))
-    print("  Updated ", datetime.datetime.fromtimestamp(updated),"   Your messages ",counts[chat])
-    print("  Chat ID ",chat)
-    print("  Folder  ",clean(cwd))
     divider="  "+"-"*66
-    print(divider,"  Chat file","  "+clean(path),sep="\n")
+    if not details: print(chat)
+    print("  Your biggest chat  /  By messages you sent")
+    if details:
+        print("  Updated ", datetime.datetime.fromtimestamp(updated),"   Your messages ",counts[chat])
+        print("  Chat ID ",chat)
+        print("  Folder  ",clean(cwd))
+    else:
+        import json
+        name=""
+        try: name=clean(query("state","SELECT name FROM threads WHERE id=?",(chat,))[0][0] or "").strip()
+        except errors+(IndexError,): pass
+        idx=home/"session_index.jsonl"
+        if not name and idx.is_file() and idx.resolve()==idx:
+            try:
+                with idx.open(encoding="utf-8") as f:
+                    for line in f:
+                        if chat not in line: continue
+                        try: row=json.loads(line)
+                        except ValueError: continue
+                        if isinstance(row,dict) and row.get("id")==chat and row.get("thread_name"):
+                            name=clean(row["thread_name"]).strip()
+            except errors: pass
+        print("  "+(name or "Untitled chat"))
+        print("  Last updated ",datetime.datetime.fromtimestamp(updated))
+        print(divider,"  Conversation",sep="\n")
+        print("    %-23s %s"%("Messages you sent",counts[chat]))
+        try:
+            totals=dict(query("thread_history","SELECT item_type,count(*) FROM thread_items WHERE thread_id=? GROUP BY item_type",(chat,)))
+            print("    %-23s %s"%("Messages from Codex",totals.get("agentMessage",0)))
+            try: turns=query("thread_history","SELECT count(*) FROM thread_turns WHERE thread_id=?",(chat,))[0][0]
+            except errors: turns="Unavailable"
+            print("    %-23s %s"%("Turns",turns))
+            print(divider,"  What Codex did",sep="\n")
+            actions={"commandExecution":"Commands run","fileChange":"File change events","webSearch":"Web searches","imageGeneration":"Image generations","imageView":"Images viewed","mcpToolCall":"MCP tool calls","subAgentActivity":"Subagent events"}
+            for k,label in actions.items():
+                if totals.get(k): print("    %-23s %s"%(label,totals[k]))
+            if not actions.keys() & totals.keys(): print("    No matching actions recorded.")
+        except errors: print("    Activity unavailable.")
+    print(divider,"  Chat file",sep="\n")
+    if details: print("  "+clean(path))
     file = Path(path or "")
     try:
         if (home/"sessions").absolute() in file.parents and file.resolve()==file and file.is_file() and re.fullmatch(r"rollout-.*-"+chat+r"\.jsonl(\.zst)?",file.name):
@@ -122,7 +159,8 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
             print("  File missing or not verified.")
     except OSError:
         print("  File unavailable.")
-    print(divider,"  "+clean(root),sep="\n")
+    if not details: sys.exit()
+    print(divider,"  SQLite records for this chat","  "+clean(root),sep="\n")
     def count(kind,label,sql):
         if kind not in files: return
         print("  "+files[kind][1].name)
@@ -143,8 +181,8 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
         media=[r[0] for r in query("thread_history","SELECT CASE WHEN j.type='object' AND json_extract(j.value,'$.type')='localImage' THEN json_extract(j.value,'$.path') ELSE '[embedded image]' END AS path FROM thread_items i,json_each(i.item_json,'$.content') j WHERE i.thread_id=? AND i.item_type='userMessage' AND j.type='object' AND (json_extract(j.value,'$.type')='localImage' OR (json_extract(j.value,'$.type')='image' AND json_extract(j.value,'$.url') LIKE 'data:image/%')) UNION ALL SELECT json_extract(item_json,'$.savedPath') FROM thread_items WHERE thread_id=? AND item_type='imageGeneration' AND json_extract(item_json,'$.savedPath') IS NOT NULL",(chat,chat))]
         paths=list(dict.fromkeys(p for p in media if p and p!="[embedded image]"))
         print("  Embedded ",media.count("[embedded image]"),"    File paths ",len(paths))
-        for p in paths[:None if full else 8]: print("    "+clean(p))
-        if not full and len(paths)>8: print("    ... and %d more"%(len(paths)-8))
+        if full:
+            for p in paths: print("    "+clean(p))
     except errors:
         print("  Image details unavailable.")
     print(divider,"  Git workspace today",sep="\n")
@@ -174,6 +212,7 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
             if full:
                 for p in entries: print("      "+clean(p))
         except errors: print("    "+label+" unavailable")
+    if not full: sys.exit()
     targets=[home/d/chat for d in ("generated_images","plans","attachments")]
     targets.append(home/"thread-writer-locks"/(chat+".lock"))
     targets.extend((home/"visualizations").glob("????/??/??/"+chat))
@@ -192,7 +231,7 @@ if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
     out=Path(cwd or "")/"outputs"
     if out.parent.parent.parent==Path.home()/"Documents/Codex" and re.fullmatch(r"\d{4}-\d\d-\d\d",out.parent.parent.name) and out.resolve()==out and out.is_dir():
         print(divider,"  Workspace files  "+clean(out),sep="\n")
-        for p in sorted(out.iterdir())[:None if full else 8]:
+        for p in sorted(out.iterdir()):
             if not p.is_symlink() and p.is_file(): print("    "+clean(p.name))
     sys.exit()
 notes = {
@@ -225,7 +264,7 @@ if not found:
     print("    No matching chat databases found here.")
 PY
  then return;fi
- if [[ $1 == longest || $1 == all ]];then printf '  Chat inspection unavailable. Python 3 with SQLite is required.\n';return;fi
+ if [[ $1 == longest || $1 == details || $1 == all ]];then printf '  Chat inspection unavailable. Python 3 with SQLite is required.\n';return;fi
  printf '  %s\n' "$root"
  for file in "$root"/*.sqlite;do
   [[ -f $file && ! -L $file && ${file##*/} =~ ^(state|thread_history)_[0-9]+\.sqlite$ ]] || continue
@@ -348,6 +387,7 @@ inside_tour(){
 +@OUTPUT@
 -
 !Want to see details for your biggest chat?
++Type L and press Enter to see the overview.
  We pick the non-archived chat where you sent the most messages.
 TOUR
   if ((paging));then
@@ -355,19 +395,36 @@ TOUR
    elif ((page==1));then
     read_choice choice '  [Enter] Where did it go?   [Q] Exit > '
    else
-    read_choice choice '  [L] Show details   [P] Previous   [Enter] Finish   [Q] Exit > '
+    read_choice choice '  [L] Chat overview   [P] Previous   [Enter] Finish   [Q] Exit > '
    fi
    case $choice in
     q|Q) return 0;;
     l|L)
      if ((page==2));then
       if [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
-      inside_databases longest
-      read_choice choice '  [A] All paths   [Enter] Back   [Q] Exit > '
-      if [[ $choice == [aA] ]];then
-       inside_databases all
-       read_choice choice '  [Enter] Back   [Q] Exit > '
-      fi
+      local overview selected
+      overview=$(inside_databases longest)
+      selected=${overview%%$'\n'*}
+      while :;do
+       if [[ ! $selected =~ ^[a-fA-F0-9-]{36}$ ]];then
+        printf '%s\n' "$overview"
+        read_choice choice '  [Enter] Back   [Q] Exit > '
+        break
+       fi
+       printf '%s\n' "${overview#*$'\n'}"
+       read_choice choice '  [D] Full details   [Enter] Back   [Q] Exit > '
+       [[ $choice == [dD] ]] || break
+       if [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
+       inside_databases details "$selected"
+       read_choice choice '  [A] All paths   [Enter] Overview   [Q] Exit > '
+       if [[ $choice == [aA] ]];then
+        if [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
+        inside_databases all "$selected"
+        read_choice choice '  [Enter] Overview   [Q] Exit > '
+       fi
+       [[ $choice == [qQ] ]] && return 0
+       if [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
+      done
       [[ $choice == [qQ] ]] && return 0
      fi
      continue;;
