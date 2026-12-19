@@ -44,9 +44,18 @@ The dashboard shows your Codex Desktop and CLI versions, disk usage by category 
 | **2** | [Full reset](#full-reset) | Review files and backup options. Type `RESET` to apply changes. |
 | **3** | [Restore](#backup-and-restore) | Select a backup and press **V** to review paths. `RESTORE` overwrites matching files. |
 | **4** | [My chats](#my-chats) | Browse and search local chats, archives, automations, projects and agent tasks. |
+| **I** | How does Codex store your data? | Follow a chat through files, attachments and SQLite tables. |
 | **Q** | Quit | Exit Codex Cleaner. |
 
 Close Codex and its CLI before **2** (real reset) or **3** (restore). The VS Code extension can also keep Codex running. If a process blocks either action, the Windows menu shows its PID and identifies the host app when possible. Close the listed apps or CLI sessions and press **R** to check again and resume the selected action with its usual confirmations. **Enter** returns to the menu and **Q** quits.
+
+### How does Codex store your data?
+
+Press **I** in either menu or run `./codex-cleaner.ps1 inside` on Windows or `bash codex-cleaner.sh inside` on macOS and Linux. The coffee example follows a two-turn CLI chat. Press Enter during typing to reveal the page immediately. On page two, **L** inspects the non-archived chat with the most indexed user messages, excluding subagents. Ties favor the most recently updated chat. The report shows local paths, counts and image references without displaying message text. The regular menu still runs its storage preview.
+
+**Enter** advances, **P** goes back and **Q** exits the tour.
+
+Page one compares a receipt with a sample menu link and saves the result. Page two traces both requests to the chat history, attachment records and output file. The [Codex App Server reference](https://developers.openai.com/codex/app-server/#turns) describes turns and image inputs. [Advanced configuration](https://developers.openai.com/codex/config-advanced/#config-and-state-locations) covers Codex home. The illustrated database tables and desktop folders are examples from a local installation and can change.
 
 ### Dry run
 

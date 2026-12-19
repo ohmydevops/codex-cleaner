@@ -63,7 +63,7 @@ if($review -notmatch 'ITEM\s+ACTION\s+BACKUP\s+SIZE' -or $review -notmatch 'Work
 foreach($n in 1..5){
  if($preview -notmatch "(?m)^\r?\n  STEP \[$n/5\].*\r?\n  -{66}"){throw "Missing section $n"}
 }
-if($preview -notmatch 'Would remove worktree' -or $preview -notmatch '\[5/5\]'){throw 'Missing preview'}
+if($preview -notmatch 'DRY RUN [|] Remove worktree 2/2' -or $preview -notmatch '\[5/5\]'){throw 'Missing preview'}
 if(!(Test-Path "$trees\safe\app") -or !(Test-Path "$trees\published")){throw 'Simulation removed checkout'}
 $global:decision='k'
 & $tool reset -Plain

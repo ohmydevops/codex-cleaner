@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="493" viewBox="0 0 900 493" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="529" viewBox="0 0 900 529" role="img" aria-labelledby="title">
 <title id="title">Windows PowerShell example. Codex uses 14.85 GB. Reset without backup could free up to 9.27 GB.</title>
-<rect width="900" height="493" rx="16" fill="#0c1522"/>
-<path d="M0 49H900 M40 103H860 M40 203H860 M40 378H860 M40 436H860" stroke="#304156"/>
+<rect width="900" height="529" rx="16" fill="#0c1522"/>
+<path d="M0 49H900 M40 103H860 M40 203H860 M40 378H860 M40 472H860" stroke="#304156"/>
 <g font-family="Consolas, monospace" font-size="19" fill="#e9f2fb">
 <g font-size="16" fill="#a5b8d0">
 <text x="40" y="31">PS &gt; .\codex-cleaner.ps1</text>
@@ -38,7 +38,8 @@
 <text x="206" y="413">[2] Full reset</text>
 <text x="414" y="413">[3] Restore</text>
 <text x="581" y="413">[4] My chats</text>
+<text x="40" y="448">[I] How does Codex store your data?</text>
 <text x="858" y="413" text-anchor="end">[Q] Quit</text>
 </g>
-<text x="40" y="470">Choose:</text><path d="M138 471h12" stroke="#e9f2fb" stroke-width="3"/>
+<text x="40" y="506">Choose:</text><path d="M138 507h12" stroke="#e9f2fb" stroke-width="3"/>
 </g></svg>

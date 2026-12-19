@@ -103,11 +103,15 @@ try{
  $result=Test-Menu @('q')
  if($result -notmatch 'Codex Desktop .*CLI 0\.123\.4'){throw 'Missing CLI version'}
 }finally{$env:PATH=$oldPath}
-if(($result.Trim() -split "\n").Count -gt 13 -or ([regex]::Matches($result,'-{66}')).Count -ne 4 -or ([regex]::Matches($result,'[#.]{16}')).Count -lt 3){throw 'Missing storage breakdown'}
+if(($result.Trim() -split "\n").Count -gt 14 -or ([regex]::Matches($result,'-{66}')).Count -ne 4 -or ([regex]::Matches($result,'[#.]{16}')).Count -lt 3){throw 'Missing storage breakdown'}
 foreach($label in 'sessions, archived_sessions','Pasted images (Temp)','Cache and logs'){
  if(!$result.Contains($label)){throw "Missing $label on home screen"}
 }
 if($result -match 'Review local data|backup|auth.json|Permanent|Close Codex'){throw 'Home should only show storage'}
+$tour=Test-Menu @('i','','p','','','q')
+foreach($part in 'How does Codex store your data?','Windows','receipt.png','https://example.com/menu','Two coffees',"$env:TEMP\codex-clipboard-*.png",'So where did it all go?',$env:CODEX_HOME,'No matching chat databases','outputs/comparison.txt'){
+ if(!($tour -replace "\s*[\r\n]+\s*","").Contains($part)){throw "Missing tour section $part"}
+}
 # Retained files must increase usage without inflating the amount that reset can free.
 $kept=Join-Path $env:CODEX_HOME 'skills\example\SKILL.md'
 $null=New-Item -ItemType File -Path $kept -Force
@@ -222,14 +226,14 @@ $global:prompts=@()
 $trial=Test-Menu @('1','','','','','RESET','q')
 if($trial -match 'scheduled task'){throw 'Unexpected automation warning'}
 if($trial -match 'Checking files before reset|Real reset blocked' -or $trial -notmatch 'Close Codex and its CLI before a real reset'){throw 'Unexpected live file checks during rehearsal'}
-if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would back up and size-check .*files \('){throw 'Unexpected backup details in rehearsal'}
+if($trial -match 'Backup saved in|delete this folder|Little space freed|required with reserve|Would remove'){throw 'Unexpected backup details in rehearsal'}
 if($trial -notmatch 'Potential savings after backup removal.*Up to'){throw 'Missing estimate after backup removal'}
-if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'Would back up and size-check' -or $trial -notmatch 'Would remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
+if($trial -cnotmatch 'DRY RUN' -or $trial -notmatch 'Dry run complete' -or $trial -notmatch 'DRY RUN [|] Backup' -or $trial -notmatch 'DRY RUN [|] Remove' -or $trial -notmatch 'No files changed'){throw 'Incomplete dry run while open'}
 if(($global:prompts -join '|') -notmatch 'Back up .+\[Y/n\].+Type RESET'){throw 'Missing simulation confirmations'}
 $global:busy=$false
 $global:prompts=@()
 $trial=Test-Menu @('1','','','','n','RESET','q')
-if($trial -notmatch 'Potential savings without a backup.*Up to' -or $trial -notmatch 'cannot undo' -or $trial -match 'Would back up' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
+if($trial -notmatch 'Potential savings without a backup.*Up to' -or $trial -notmatch 'cannot undo' -or $trial -match 'DRY RUN [|] Backup' -or $trial -notmatch 'Dry run complete'){throw 'Wrong no-backup simulation'}
 $dryPrompts=$global:prompts -join '|'
 $global:prompts=@()
 $review=Test-Menu @('2','','','','n','','q')

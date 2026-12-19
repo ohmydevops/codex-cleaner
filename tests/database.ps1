@@ -118,7 +118,7 @@ $auth=Join-Path $env:CODEX_HOME 'auth.json'
 [IO.File]::WriteAllText($auth,'test-login')
 $beforeTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 $trial=& $tool simulate -Plain 6>&1 | Out-String
-if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'sign-in file \(auth\.json\) is deleted without a backup' -or $trial -notmatch 'Would clear history' -or $trial -notmatch 'Would back up and size-check 1 file\.'){throw 'Missing simulation steps'}
+if($trial -notmatch 'Dry run complete' -or $trial -notmatch 'sign-in file \(auth\.json\) is deleted without a backup' -or $trial -notmatch 'DRY RUN [|] Clear history' -or $trial -notmatch 'DRY RUN [|] Backup 1/1'){throw 'Missing simulation steps'}
 $afterTrial=@(Get-ChildItem $root -Force -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.LastWriteTimeUtc.Ticks)"})
 if(Compare-Object $beforeTrial $afterTrial){throw 'Simulation changed fixture files'}
 $script:cancel=$true
@@ -240,6 +240,8 @@ try{
   try{(Get-FileHash -InputStream $stream).Hash}finally{$stream.Dispose()}
  }
  $hash=Get-LiveWalHash
+ $tour=& $fixture inside -Plain | Out-String
+ if($tour -notmatch 'threads +1 chat' -or $tour -match 'private-message|thread_history_1.sqlite'){throw "Unexpected schema tour $tour"}
  $list=& $fixture chats -Plain | Out-String
  if($list -notmatch '\[Pinned\] Local name' -or $list -notmatch 'Agent tasks \(3\)' -or $list -notmatch 'Projects \(2\)' -or $list -notmatch 'Design  \[other\]' -or $list -match 'Old design' -or $list -match 'private-message|private-example'){throw 'Incorrect local names'}
  if($list -notmatch '2027-\d\d-\d\d  Guardian review  \[a1\]' -or $list -notmatch 'Guardian review  \[a2\]'){throw 'Ambiguous task names or missing dates'}

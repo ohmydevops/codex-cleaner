@@ -16,8 +16,9 @@ read_choice(){
 help_text(){
 cat <<'EOF'
   CODEX CLEANER  /  macOS + Linux
-  bash codex-cleaner.sh [menu|scan|list|clean|auto|paths|reset|restore|dry-run|check] [--days 30] [--clipboard] [--top] [--plain]
+  bash codex-cleaner.sh [menu|inside|scan|list|clean|auto|paths|reset|restore|dry-run|check] [--days 30] [--clipboard] [--top] [--plain]
   menu    Preview full reset and offer backup or restore
+  inside  How does Codex store your data? A read-only tour
   scan    Storage report only
   list    All eligible paths, no changes
   clean   Show paths and ask for DELETE before permanent removal
@@ -36,7 +37,7 @@ cat <<'EOF'
 EOF
 }
 interactive=0; mode=menu; web_on=1; code_on=1; logs_on=1; days=30; clip=0; top=0; plain=0
-case $1 in menu|scan|list|clean|auto|paths|reset|restore|dry-run|check) mode=$1;shift;; esac
+case $1 in menu|inside|scan|list|clean|auto|paths|reset|restore|dry-run|check) mode=$1;shift;; esac
 valid_days(){ [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= 3650 )); }
 while (( $# )); do
  case "$1" in
@@ -56,6 +57,328 @@ if [[ -t 1 && -z $NO_COLOR && $plain == 0 && $TERM != dumb ]]; then
  a=$'\033[96m'; b=$'\033[1m'; g=$'\033[92m'; y=$'\033[93m'; d=$'\033[90m'; z=$'\033[0m'
  fill='▪'; empty='·'
 fi
+# Match local schema names to the observed two-turn CLI example.
+inside_databases(){
+ local root=${CODEX_SQLITE_HOME:-$home_path} file found=0
+ if command -v python3 >/dev/null && python3 -I - "$home_path" "$root" "${1:-schema}" 2>/dev/null <<'PY'
+import os, re, sqlite3, sys
+from pathlib import Path
+from contextlib import closing
+home, root = map(Path, sys.argv[1:3])
+config = home / "config.toml"
+if not os.environ.get("CODEX_SQLITE_HOME") and not config.is_symlink():
+    try:
+        import tomllib
+        with config.open("rb") as f:
+            setting = tomllib.load(f).get("sqlite_home")
+        if isinstance(setting, str) and setting:
+            root = home / Path(setting).expanduser()
+    except (ImportError, OSError, ValueError):
+        pass
+if len(sys.argv)>3 and sys.argv[3] in ("longest","all"):
+    full=sys.argv[3]=="all"
+    import datetime, unicodedata
+    def clean(value):
+        return "".join(c if not unicodedata.category(c).startswith("C") else " " for c in str(value))
+    files = {}
+    for path in root.glob("*.sqlite"):
+        match = re.fullmatch(r"(state|thread_history|logs|goals|queue|memories|turn_metadata)_([0-9]{1,8})\.sqlite", path.name)
+        if match and int(match[2]) > files.get(match[1],(-1,None))[0]:
+            files[match[1]] = (int(match[2]),path)
+    def query(kind,sql,args=()):
+        path = files[kind][1].absolute()
+        if path.resolve()!=path or not path.is_file():
+            raise OSError()
+        wal,shm = Path(str(path)+"-wal"),Path(str(path)+"-shm")
+        if wal.is_symlink() or shm.is_symlink() or (wal.exists() and not shm.is_file()):
+            raise OSError()
+        uri = path.as_uri()+"?mode=ro"+("" if wal.exists() else "&immutable=1")
+        with closing(sqlite3.connect(uri,uri=True,timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            return db.execute(sql,args).fetchall()
+    errors = (OSError,ValueError,KeyError,sqlite3.Error)
+    print("  Longest non-archived chat by your message count")
+    try:
+        counts = dict(query("thread_history","SELECT thread_id AS id,count(*) AS n FROM thread_items WHERE item_type='userMessage' GROUP BY thread_id"))
+        chats = query("state","SELECT id,updated_at,rollout_path,cwd FROM threads WHERE archived=0 AND coalesce(source,'') NOT LIKE '%subagent%'")
+        rows = [r for r in chats if counts.get(r[0]) and re.fullmatch(r"[a-fA-F0-9-]{36}",r[0])]
+    except errors:
+        print("  Cannot compare chats. Check the state and history databases.")
+        sys.exit()
+    if not rows:
+        print("  No indexed chat with user messages found.")
+        sys.exit()
+    chat,updated,path,cwd = min(rows,key=lambda r:(-counts[r[0]],-r[1],r[0]))
+    print("  Updated ", datetime.datetime.fromtimestamp(updated),"   Your messages ",counts[chat])
+    print("  Chat ID ",chat)
+    print("  Folder  ",clean(cwd))
+    divider="  "+"-"*66
+    print(divider,"  Chat file","  "+clean(path),sep="\n")
+    file = Path(path or "")
+    try:
+        if (home/"sessions").absolute() in file.parents and file.resolve()==file and file.is_file() and re.fullmatch(r"rollout-.*-"+chat+r"\.jsonl(\.zst)?",file.name):
+            print("  Size  %.2f MB" % (file.stat().st_size/1000000))
+        else:
+            print("  File missing or not verified.")
+    except OSError:
+        print("  File unavailable.")
+    print(divider,"  "+clean(root),sep="\n")
+    def count(kind,label,sql):
+        if kind not in files: return
+        print("  "+files[kind][1].name)
+        try: n=query(kind,sql,(chat,))[0][0]
+        except errors: n="Unavailable"
+        print("    %-23s %s"%(label,n))
+    count("state","Attachment records","SELECT count(*) AS n FROM thread_attachments WHERE thread_id=?")
+    count("thread_history","Turns","SELECT count(*) AS n FROM thread_turns WHERE thread_id=?")
+    labels={"userMessage":"Your messages","agentMessage":"Codex messages","commandExecution":"Commands","imageGeneration":"Image generations"}
+    try:
+        for kind,n in query("thread_history","SELECT item_type AS kind,count(*) AS n FROM thread_items WHERE thread_id=? GROUP BY item_type ORDER BY n DESC",(chat,)):
+            print("    %-23s %s"%(labels.get(kind,clean(kind)),n))
+    except errors:
+        print("    History unavailable.")
+    count("logs","Log entries","SELECT count(*) AS n FROM logs WHERE thread_id=?")
+    print(divider,"  Images in chat history",sep="\n")
+    try:
+        media=[r[0] for r in query("thread_history","SELECT CASE WHEN j.type='object' AND json_extract(j.value,'$.type')='localImage' THEN json_extract(j.value,'$.path') ELSE '[embedded image]' END AS path FROM thread_items i,json_each(i.item_json,'$.content') j WHERE i.thread_id=? AND i.item_type='userMessage' AND j.type='object' AND (json_extract(j.value,'$.type')='localImage' OR (json_extract(j.value,'$.type')='image' AND json_extract(j.value,'$.url') LIKE 'data:image/%')) UNION ALL SELECT json_extract(item_json,'$.savedPath') FROM thread_items WHERE thread_id=? AND item_type='imageGeneration' AND json_extract(item_json,'$.savedPath') IS NOT NULL",(chat,chat))]
+        paths=list(dict.fromkeys(p for p in media if p and p!="[embedded image]"))
+        print("  Embedded ",media.count("[embedded image]"),"    File paths ",len(paths))
+        for p in paths[:None if full else 8]: print("    "+clean(p))
+        if not full and len(paths)>8: print("    ... and %d more"%(len(paths)-8))
+    except errors:
+        print("  Image details unavailable.")
+    print(divider,"  Git workspace today",sep="\n")
+    import subprocess
+    def git(*args):
+        env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_OPTIONAL_LOCKS="0",GIT_NO_LAZY_FETCH="1")
+        return subprocess.check_output(["git","-c","core.fsmonitor=false",*args],cwd=cwd,env=env,stderr=subprocess.DEVNULL,timeout=10).decode(errors="replace").rstrip("\n")
+    try:
+        if not cwd or not Path(cwd).is_absolute() or Path(cwd).resolve()!=Path(cwd): raise ValueError()
+        top=git("rev-parse","--show-toplevel")
+        trees=[r[9:].split("\0")[0] for r in git("worktree","list","--porcelain","-z").split("\0\0") if r.startswith("worktree ")]
+        if not trees: raise ValueError()
+        print("  Main checkout ",clean(trees[0]))
+        if trees[0]!=top: print("  Linked worktree ",clean(top))
+        branch=git("rev-parse","--abbrev-ref","HEAD")
+        print("  ",clean(branch) if branch!="HEAD" else "No branch",clean(git("rev-parse","--short","HEAD")))
+        for other in trees:
+            if other!=top and home/"worktrees" in Path(other).parents: print("  Same repo only ",clean(other))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        print("  No Git checkout verified for this folder.")
+    print(divider,"  Other links to this chat",sep="\n")
+    for label,sql in {"Recorded file changes":"SELECT DISTINCT json_extract(j.value,'$.path') AS path FROM thread_items i,json_each(i.item_json,'$.changes') j WHERE i.thread_id=? AND i.item_type='fileChange'","Viewed images":"SELECT DISTINCT json_extract(item_json,'$.path') AS path FROM thread_items WHERE thread_id=? AND item_type='imageView'","Command folders":"SELECT DISTINCT json_extract(item_json,'$.cwd') AS path FROM thread_items WHERE thread_id=? AND item_type='commandExecution'","Related agents":"SELECT DISTINCT json_extract(item_json,'$.agentThreadId') AS path FROM thread_items WHERE thread_id=? AND item_type='subAgentActivity'"}.items():
+        try:
+            entries=[r[0] for r in query("thread_history",sql,(chat,)) if r[0]]
+            print("    %-23s %s"%(label,len(entries)))
+            if full:
+                for p in entries: print("      "+clean(p))
+        except errors: print("    "+label+" unavailable")
+    targets=[home/d/chat for d in ("generated_images","plans","attachments")]
+    targets.append(home/"thread-writer-locks"/(chat+".lock"))
+    targets.extend((home/"visualizations").glob("????/??/??/"+chat))
+    for target in targets:
+        if target.exists() and target.resolve()==target: print("    "+clean(target))
+    desktop=home/"sqlite"/"codex.db"
+    if desktop.is_file(): files["desktop"]=(0,desktop)
+    for kind,(_,dbpath) in files.items():
+        try:
+            for t,c in query(kind,"SELECT m.name,p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name IN ('thread_id','parent_thread_id','child_thread_id','target_thread_id','session_id','attached_thread_parent_id')"):
+                if not re.fullmatch("[a-z_0-9]+",t) or t in ("logs","thread_turns","thread_items","thread_attachments"): continue
+                n=query(kind,"SELECT count(*) FROM [%s] WHERE [%s]=?"%(t,c),(chat,))[0][0]
+                if n: print("    %s / %s.%s  %d"%(dbpath.name,t,c,n))
+        except errors:
+            print("    Additional links unavailable in "+dbpath.name)
+    out=Path(cwd or "")/"outputs"
+    if out.parent.parent.parent==Path.home()/"Documents/Codex" and re.fullmatch(r"\d{4}-\d\d-\d\d",out.parent.parent.name) and out.resolve()==out and out.is_dir():
+        print(divider,"  Workspace files  "+clean(out),sep="\n")
+        for p in sorted(out.iterdir())[:None if full else 8]:
+            if not p.is_symlink() and p.is_file(): print("    "+clean(p.name))
+    sys.exit()
+notes = {
+    "threads": "1 chat ID, title, dates and file path",
+    "thread_attachments": "No separate row for receipt.png",
+    "thread_turns": "2 requests with times and status",
+    "thread_items": "2 questions and 2 replies",
+}
+print("  ", root, sep="")
+found = False
+for file in sorted(root.glob("*.sqlite")):
+    if not re.fullmatch(r"(state|thread_history)_[0-9]+\.sqlite", file.name):
+        continue
+    if root.is_symlink() or file.is_symlink() or not file.is_file():
+        continue
+    found = True
+    print("    +-- " + file.name)
+    try:
+        uri = file.absolute().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    except (OSError, sqlite3.Error):
+        tables = set()
+    if not tables.intersection(notes):
+        print("      No matching tables visible.")
+    for name, note in notes.items():
+        if name in tables:
+            print("        %-20s %s" % (name, note))
+if not found:
+    print("    No matching chat databases found here.")
+PY
+ then return;fi
+ if [[ $1 == longest || $1 == all ]];then printf '  Chat inspection unavailable. Python 3 with SQLite is required.\n';return;fi
+ printf '  %s\n' "$root"
+ for file in "$root"/*.sqlite;do
+  [[ -f $file && ! -L $file && ${file##*/} =~ ^(state|thread_history)_[0-9]+\.sqlite$ ]] || continue
+  printf '    %s\n' "${file##*/}"
+  found=1
+ done
+ if ((found));then printf '    Python 3 is needed to list tables.\n'
+ else printf '    No matching chat databases found here.\n';fi
+}
+
+# fd 3 keeps keyboard input separate from the page template.
+tour_delay(){
+ local key
+ if IFS= read -r -t 0 -u 3;then
+  IFS= read -r -u 3 key || key=q
+  animate=0
+  pending=$key
+  return
+ fi
+ sleep "$1"
+}
+inside_tour(){
+ local platform home_path tmp_path page=1 paging=0 animate=0
+ local row text tint i choice pending
+ case $(uname -s) in
+  Darwin) platform=macOS;;
+  Linux) platform=Linux;;
+  *) die 'Use codex-cleaner.ps1 inside on Windows.';;
+ esac
+ home_path=${CODEX_HOME:-$HOME/.codex}
+ tmp_path=${TMPDIR:-/tmp}
+ if [[ -t 0 && -t 1 ]];then paging=1; [[ -n $a ]] && animate=1;fi
+ while ((page<=2));do
+  if ((paging)) && [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
+  if ((!paging && page>1));then printf '\n';fi
+  printf '%s  %-47s %s%s\n' "$b" 'How does Codex store your data?' "$platform" "$z"
+  local section=1
+  pending=
+  if ((paging)) && [[ -n $a ]];then animate=1;fi
+  while IFS= read -r row;do
+   if [[ $row == '===' ]];then ((section++));continue;fi
+   ((section==page)) || continue
+   case $row in
+    -) printf '  ------------------------------------------------------------------\n';continue;;
+    '#'* ) tint=$a;;
+    '+'* ) tint=$b;;
+    '!'* ) tint=$a;;
+    '>'* ) tint=$g;;
+    *) tint=;;
+   esac
+   text=${row:1}
+   case $text in
+    @SESSION@) text="${home_path%/}/sessions/$(date +%Y/%m/%d)/rollout-*.jsonl";;
+    @TEMP@) text="${tmp_path%/}/codex-clipboard-*.png";;
+    @OUTPUT@) text="${PWD%/}/outputs/comparison.txt";;
+    @DATABASES@) inside_databases;continue;;
+   esac
+   printf '  %s' "$tint"
+   if ((animate)) && [[ ${row:0:1} == [#\!\>] ]];then
+    if [[ $row == '>CODEX'* ]];then tour_delay 0.32;fi
+    for ((i=0;i<${#text};i+=3));do
+     if ((!animate));then printf '%s' "${text:i}";break;fi
+     printf '%s' "${text:i:3}"
+     tour_delay 0.025
+    done
+   else
+    printf '%s' "$text"
+    if ((animate));then tour_delay 0.045;fi
+   fi
+   printf '%s\n' "$z"
+  done 3<&0 <<'TOUR'
+-
+#1 / 2    Let's walk through a real example.
+-
+!YOU     Two coffees at $4 each. Did I pay too much?
++        [ receipt.png ]   [ https://example.com/menu ]
+
+                                    .------------------------.
+           ( (         ) )          |         RECEIPT        |
+            ) )       ( (           |------------------------|
++        .-------.  .-------.       |  Coffee      2 x $4.50 |
++        |       |) |       |)      |                        |
++        \_______/  \_______/       |  PAID            $9.00 |
+         ---------  ---------       '~~^~~^~~^~~^~~^~~^~~^~~^'
+
+>CODEX   Yep. The receipt says $4.50 per cup.
+         That's 50 cents extra on each coffee.
+-
+!YOU     Can you put that in one line for me?
+
+>CODEX   $9 paid - $8 on the menu = $1 extra.
++        +-- saved to outputs/comparison.txt
+===
+-
+#2 / 2    So where did it all go?
+-
++01   JSONL   |   What happened in the chat?
+ Codex gives each chat an ID. Its JSONL file records events
+ in order, one per line, including messages and tool results.
+
+!In our example
+ The file held both questions, both replies, the menu link
+ and a full copy of receipt.png.
+ @SESSION@
+
+ Pasted screenshots may also leave a temporary copy here.
+ @TEMP@
+-
++02   SQLite   |   How do you find a chat again?
+ Codex stores titles, dates and file paths in a database so it
+ can list recent chats without opening every file. It also
+ groups messages and actions by chat and by request.
+
+!In our example
+ One chat ID links the price check and the summary.
+ @DATABASES@
+-
++03   The saved reply
+ We saved the final reply separately. Example path
++@OUTPUT@
+TOUR
+  if ((paging));then
+   if [[ -n $pending ]];then choice=$pending
+   elif ((page==1));then
+    read_choice choice '  [Enter] Where did it go?   [Q] Exit > '
+   else
+    read_choice choice '  [L] Longest chat   [P] Previous   [Enter] Finish   [Q] Exit > '
+   fi
+   case $choice in
+    q|Q) return 0;;
+    l|L)
+     if ((page==2));then
+      if [[ $TERM != dumb ]];then printf '\033[2J\033[H';fi
+      inside_databases longest
+      read_choice choice '  [A] All paths   [Enter] Back   [Q] Exit > '
+      if [[ $choice == [aA] ]];then
+       inside_databases all
+       read_choice choice '  [Enter] Back   [Q] Exit > '
+      fi
+      [[ $choice == [qQ] ]] && return 0
+     fi
+     continue;;
+    p|P) ((page>1)) && ((page--));continue;;
+    '') ;;
+    *) continue;;
+   esac
+  fi
+  ((page++))
+ done
+ return 0
+}
+if [[ $mode == inside ]];then inside_tour;exit $?;fi
+
 running(){
  local procs
  procs=$(ps -A -o comm=) || return 0
@@ -82,10 +405,12 @@ if [[ $mode == menu ]]; then
   while :;do
    if ((preview_ok));then printf '\n%s  [1] Review full reset    [2] Restore backup%s\n' "$b" "$z"
    else printf '\n  [2] Restore backup\n';fi
+   printf '  [I] How does Codex store your data?\n'
    read_choice choice '  [R] Refresh   [Q] Quit   > '
    case $choice in
     q|Q) exit 0;;
     r|R) break;;
+    i|I) inside_tour;break;;
     1) ((preview_ok)) || continue; view=reset;;
     2) view=restore;;
     *) continue;;
@@ -674,7 +999,7 @@ if ((reset)); then
    printf '%s  Preview only. No files changed.%s\n' "$g" "$z"
   else
    for ((i=0;i<count;i++)); do
-    printf '  [DRY RUN %d/%d] Would remove %q\n' "$((i+1))" "$count" "${paths[i]}"
+    printf '  [DRY RUN %d/%d] Remove %q\n' "$((i+1))" "$count" "${paths[i]}"
    done
    echo '  Preview complete. No files changed. No backup created.'
   fi

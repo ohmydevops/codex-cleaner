@@ -5,6 +5,11 @@ mkdir -p .fixtures
 HOME=$(mktemp -d "$PWD/.fixtures/test unix.XXXXXXXX")
 export HOME
 export TMPDIR="$HOME/Temp" CODEX_HOME="$HOME/.codex" XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$HOME/tour db"
+python3 -c 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE thread_items(id TEXT)")' "$HOME/tour db/thread_history_77.sqlite"
+tour=$(CODEX_SQLITE_HOME="$HOME/tour db" bash "$script" inside --plain)
+[[ $tour == *'How does Codex store your data?'*'receipt.png'*'https://example.com/menu'*'So where did it all go?'*"$CODEX_HOME/sessions/"*"$TMPDIR/codex-clipboard-"*"$HOME/tour db"*'thread_history_77.sqlite'*'thread_items'*'outputs/comparison.txt'* ]]
+[[ $tour != *'@TEMP@'* && $tour != *'state_5.sqlite'* ]]
 for mock_platform in "$(uname -s)"; do
  if [[ $mock_platform == Linux ]]; then root="$XDG_CONFIG_HOME/Codex"; logs="$XDG_STATE_HOME/codex/logs"; else root="$HOME/Library/Application Support/Codex"; logs="$HOME/Library/Logs/com.openai.codex";fi
  cache="$root/web/Codex/Default/Code Cache/js"
@@ -34,7 +39,7 @@ for mock_platform in "$(uname -s)"; do
  menu=$(sed '/^if .*mode == menu .*mode=scan/d' "$script")
  result=$(bash -c "$menu" cleaner menu --plain <<< 'q')
  [[ $result == *'Pasted images (Temp)'*'ESTIMATED SPACE FREED'*'Preview only'*'[1] Review full reset'*'[2] Restore backup'* ]]
- [[ $result != *'REVIEW CHANGES'* && $result != *'[3]'* && $result != *'Would remove'* ]]
+ [[ $result != *'REVIEW CHANGES'* && $result != *'[3]'* && $result != *'] Remove '* ]]
  result=$(bash -c "$menu" cleaner menu --plain <<< $'3\n\nr\nq')
  [[ $result == *'FULL RESET PREVIEW'*'FULL RESET PREVIEW'* && $result != *'Toggle'* && $result != *'REVIEW CHANGES'* ]]
  result=$(bash -c "$menu" cleaner menu --plain <<< $'1\nq\nq')

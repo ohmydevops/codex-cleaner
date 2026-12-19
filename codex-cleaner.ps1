@@ -1,7 +1,7 @@
 # Codex Cleaner | Windows PowerShell 5.1+ | no modules required
 [CmdletBinding()]
 param(
- [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate','chats','worktrees')][string]$Mode='menu',
+ [ValidateSet('scan','list','clean','auto','help','menu','reset','restore','paths','check','database','dry-run','simulate','chats','inside','worktrees')][string]$Mode='menu',
  [ValidateRange(1,3650)][int]$Days=30,
  [switch]$Interactive, [switch]$NoWeb, [switch]$NoCode, [switch]$NoLogs,
  [switch]$Clipboard, [switch]$Top, [switch]$Plain
@@ -13,6 +13,7 @@ if ($Mode -eq 'help') {
   .\codex-cleaner.ps1 [scan|list|clean|auto] [-Days 30] [-Clipboard] [-Top] [-Plain]
 
   menu    Show disk usage and available actions
+  inside  How does Codex store your data? A read-only tour
   chats   List local chat names, archives, automations, projects and agents
   worktrees  Inspect Git worktrees without changing files
   scan    Storage report only
@@ -59,6 +60,350 @@ function Read-CleanerChoice([string]$Prompt,[switch]$Separated){
  Write-Host ''
  return $reply
 }
+# Only inspect known table names. The coffee counts come from a two-turn CLI run.
+function Get-InsideDatabaseRoot {
+ $root=if($env:CODEX_SQLITE_HOME){$env:CODEX_SQLITE_HOME}else{$base}
+ if(!$env:CODEX_SQLITE_HOME -and (Test-Physical $config)){
+  foreach($line in (Get-Content -LiteralPath $config -ErrorAction SilentlyContinue)){
+   if($line -match '^\s*\['){break}
+   if($line -match '^\s*sqlite_home\s*=\s*(["''])(.+?)\1\s*(#.*)?$'){
+    $root=$Matches[2]
+    if($Matches[1] -eq '"'){$root=$root.Replace('\\','\')}
+    if(![IO.Path]::IsPathRooted($root)){$root=Join-Path $base $root}
+    break
+   }
+  }
+ }
+ return $root
+}
+function Show-LongestChat([switch]$AllPaths) {
+ $limit=if($AllPaths){[int]::MaxValue}else{8}
+ $root=Get-InsideDatabaseRoot
+ $sql=@{
+  'Recorded file changes'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(j.value,'`$.path') AS path FROM thread_items i,json_each(i.item_json,'`$.changes') j WHERE i.thread_id='@id' AND i.item_type='fileChange')"
+  'Viewed images'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.path') AS path FROM thread_items WHERE thread_id='@id' AND item_type='imageView')"
+  'Command folders'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.cwd') AS path FROM thread_items WHERE thread_id='@id' AND item_type='commandExecution')"
+  'Related agents'="SELECT json_group_array(json_object('path',path)) FROM (SELECT DISTINCT json_extract(item_json,'`$.agentThreadId') AS path FROM thread_items WHERE thread_id='@id' AND item_type='subAgentActivity')"
+  rank="SELECT json_group_array(json_object('id',id,'n',n)) FROM (SELECT thread_id AS id,count(*) AS n FROM thread_items WHERE item_type='userMessage' GROUP BY thread_id)"
+  candidates="SELECT json_group_array(json_object('id',id,'updated',updated_at,'path',rollout_path,'cwd',cwd)) FROM (SELECT id,updated_at,rollout_path,cwd FROM threads WHERE archived=0 AND coalesce(source,'') NOT LIKE '%subagent%')"
+  att="SELECT json_group_array(json_object('n',n)) FROM (SELECT count(*) AS n FROM thread_attachments WHERE thread_id='@id')"
+  turns="SELECT json_group_array(json_object('n',n)) FROM (SELECT count(*) AS n FROM thread_turns WHERE thread_id='@id')"
+  items="SELECT json_group_array(json_object('kind',kind,'n',n)) FROM (SELECT item_type AS kind,count(*) AS n FROM thread_items WHERE thread_id='@id' GROUP BY item_type ORDER BY n DESC)"
+  media="SELECT json_group_array(json_object('path',path)) FROM (SELECT CASE WHEN j.type='object' AND json_extract(j.value,'`$.type')='localImage' THEN json_extract(j.value,'`$.path') ELSE '[embedded image]' END AS path FROM thread_items i,json_each(i.item_json,'`$.content') j WHERE i.thread_id='@id' AND i.item_type='userMessage' AND j.type='object' AND (json_extract(j.value,'`$.type')='localImage' OR (json_extract(j.value,'`$.type')='image' AND json_extract(j.value,'`$.url') LIKE 'data:image/%')) UNION ALL SELECT json_extract(item_json,'`$.savedPath') FROM thread_items WHERE thread_id='@id' AND item_type='imageGeneration' AND json_extract(item_json,'`$.savedPath') IS NOT NULL)"
+  logs="SELECT json_group_array(json_object('n',n)) FROM (SELECT count(*) AS n FROM logs WHERE thread_id='@id')"
+ }
+ $files=@{}
+ if(Test-Physical $root){
+  foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter '*.sqlite' -ErrorAction SilentlyContinue)){
+   if($file.Name -match '^(state|thread_history|logs|goals|queue|memories|turn_metadata)_(\d{1,8})\.sqlite$'){
+    $type=$Matches[1]
+    $version=[int]$Matches[2]
+    if(!$files[$type] -or $version -gt $files[$type].version){
+     $files[$type]=@{version=$version;path=$file.FullName}
+    }
+   }
+  }
+ }
+ function Read-ChatData($type,$query){
+  if(!$files[$type]){throw 'Unavailable'}
+  $file=$files[$type].path
+  if(!$file -or !(Test-Physical $file)){throw 'Unavailable'}
+  Read-CatalogRows $file ($sql[$query].Replace('@id',[string]$id)) | ForEach-Object {$_}
+ }
+ function Show-ChatCount($type,$query,$label){
+  try{$value=(Read-ChatData $type $query).n}catch{$value=$null}
+  if($null -eq $value){$value='Unavailable'}
+  Show-Line ('    {0,-23} {1}' -f $label,$value)
+ }
+ Show-Line '  Longest non-archived chat by your message count' Cyan
+ $id=''
+ try{
+  $counts=@{}
+  foreach($row in (Read-ChatData thread_history rank)){$counts[$row.id]=[long]$row.n}
+  $chat=Read-ChatData state candidates | Where-Object {$counts[$_.id] -gt 0} |
+   Sort-Object @{Expression={$counts[$_.id]};Descending=$true},@{Expression={[long]$_.updated};Descending=$true},id | Select-Object -First 1
+ }catch{Show-Line '  Cannot compare chats. Check the state and history databases.' Yellow;return}
+ if(!$chat){Show-Line '  No indexed chat with user messages found.';return}
+ $id=$chat.id
+ if($id -notmatch '^[a-f0-9-]{36}$'){Show-Line '  Unknown chat ID format.' Yellow;return}
+ $date=[DateTimeOffset]::FromUnixTimeSeconds([long]$chat.updated).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss')
+ Show-Line "  Updated  $date    Your messages  $($counts[$id])"
+ Show-Line "  Chat ID  $id"
+ $cwd=([string]$chat.cwd) -replace '^\\\\\?\\',''
+ Show-Line "  Folder   $(Get-DisplayName $cwd)"
+ Show-Line $divider DarkGray
+ Show-Line '  Chat file' Cyan
+ $path=([string]$chat.path) -replace '^\\\\\?\\',''
+ Show-Line "  $(Get-DisplayName $path)"
+ $sessions=(Join-Path $base 'sessions')+'\'
+ if($path.StartsWith($sessions,[StringComparison]::OrdinalIgnoreCase) -and $path.Substring($sessions.Length) -match ('^(\d{2,4}\\)*rollout-[\w.-]+-'+$id+'\.jsonl(\.zst)?$') -and (Test-Physical $path)){
+  Show-Line "  Size  $(Format-Size ([IO.FileInfo]$path).Length)"
+ }else{Show-Line '  File missing or not verified.' Yellow}
+ Show-Line $divider DarkGray
+ Show-Line "  $(Get-DisplayName $root)" Cyan
+ Show-Line "  $([IO.Path]::GetFileName($files.state.path))" White
+ Show-ChatCount state att 'Attachment records'
+ if($files.thread_history){
+  Show-Line "  $([IO.Path]::GetFileName($files.thread_history.path))" White
+  Show-ChatCount thread_history turns 'Turns'
+  try{
+   $items=@(Read-ChatData thread_history items)
+   if(!$items.Count){Show-Line '    No history entries yet.'}
+   foreach($item in $items){
+    $label=switch($item.kind){
+     'userMessage' {'Your messages'}
+     'agentMessage' {'Codex messages'}
+     'commandExecution' {'Commands'}
+     'imageGeneration' {'Image generations'}
+     default {Get-DisplayName $item.kind}
+    }
+    Show-Line ('    {0,-23} {1}' -f $label,$item.n)
+   }
+  }catch{Show-Line '    History unavailable.' Yellow}
+ }else{Show-Line '  History database unavailable.'}
+ if($files.logs){
+  Show-Line "  $([IO.Path]::GetFileName($files.logs.path))" White
+  Show-ChatCount logs logs 'Log entries'
+ }
+ Show-Line $divider DarkGray
+ Show-Line '  Images in chat history' Cyan
+ try{
+  $media=@(Read-ChatData thread_history media)
+  $paths=@($media | Where-Object {$_.path -and $_.path -ne '[embedded image]'} | Select-Object -ExpandProperty path -Unique)
+  $embedded=@($media | Where-Object path -eq '[embedded image]').Count
+  Show-Line "  Embedded  $embedded     File paths  $($paths.Count)"
+  foreach($p in ($paths | Select-Object -First $limit)){Show-Line "    $(Get-DisplayName $p)"}
+  if($paths.Count -gt $limit){Show-Line "    ... and $($paths.Count-8) more"}
+ }catch{Show-Line '  Image details unavailable.'}
+ Show-Line $divider DarkGray
+ Show-Line '  Git workspace today' Cyan
+ try{
+  if($cwd -notmatch '^[a-z]:\\' -or !(Test-Physical $cwd)){throw 'Missing'}
+  $top=(Invoke-TreeGit $cwd @('rev-parse','--show-toplevel')).Replace('/','\')
+  $list=(Invoke-TreeGit $cwd @('worktree','list','--porcelain','-z')) -split '\x00\x00'
+  $main=($list[0] -split '\x00')[0].Substring(9).Replace('/','\')
+  $kind=if($main -eq $top){'Main checkout'}else{'Linked worktree'}
+  Show-Line "  $kind  $(Get-DisplayName $top)"
+  if($main -ne $top){Show-Line "  Main checkout  $(Get-DisplayName $main)"}
+  $branch=Invoke-TreeGit $cwd @('rev-parse','--abbrev-ref','HEAD')
+  if($branch -eq 'HEAD'){$branch='No branch'}
+  $head=Invoke-TreeGit $cwd @('rev-parse','--short','HEAD')
+  Show-Line "  $(Get-DisplayName $branch)  $(Get-DisplayName $head)"
+  foreach($record in $list){
+   if(!$record.StartsWith('worktree ')){continue}
+   $other=($record -split '\x00')[0].Substring(9).Replace('/','\')
+   if($other -ne $top -and $other.StartsWith("$base\worktrees\",[StringComparison]::OrdinalIgnoreCase)){
+    Show-Line "  Same repo only  $(Get-DisplayName $other)"
+   }
+  }
+ }catch{Show-Line '  No Git checkout verified for this folder.'}
+ Show-Line $divider DarkGray
+ Show-Line '  Other links to this chat' Cyan
+ foreach($label in 'Recorded file changes','Viewed images','Command folders','Related agents'){
+  try{
+   $entries=@(Read-ChatData thread_history $label | Where-Object {$_.path})
+   Show-Line ('    {0,-23} {1}' -f $label,$entries.Count)
+   if($AllPaths){foreach($entry in $entries){Show-Line "      $(Get-DisplayName $entry.path)"}}
+  }catch{Show-Line "    $label unavailable"}
+ }
+ foreach($rel in 'generated_images','plans','attachments','thread-writer-locks'){
+  $target=Join-Path $base "$rel\$id"
+  if($rel -eq 'thread-writer-locks'){$target+='.lock'}
+  if(Test-Physical $target){Show-Line "    $(Get-DisplayName $target)"}
+ }
+ $vis=Join-Path $base 'visualizations'
+ if(Test-Physical $vis){
+  foreach($day in (Get-ChildItem -LiteralPath $vis -Directory -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^\d{4}$' -and (Test-Physical $_.FullName)})){
+   foreach($month in (Get-ChildItem -LiteralPath $day.FullName -Directory -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^\d\d$' -and (Test-Physical $_.FullName)})){
+    foreach($d in (Get-ChildItem -LiteralPath $month.FullName -Directory -ErrorAction SilentlyContinue)){
+     $target=Join-Path $d.FullName $id
+     if($d.Name -match '^\d\d$' -and (Test-Physical $d.FullName) -and (Test-Physical $target)){Show-Line "    $(Get-DisplayName $target)"}
+    }
+   }
+  }
+ }
+ $dbPaths=@($files.Values | ForEach-Object {$_.path})+@(Join-Path $base 'sqlite\codex.db')
+ foreach($dbPath in $dbPaths){
+  if(!(Test-Physical $dbPath)){continue}
+  try{
+   $links=Read-CatalogRows $dbPath "SELECT json_group_array(json_object('t',m.name,'c',p.name)) FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name IN ('thread_id','parent_thread_id','child_thread_id','target_thread_id','session_id','attached_thread_parent_id')"
+   foreach($link in $links){
+    $t=$link.t;$c=$link.c
+    if($t -notmatch '^[a-z_0-9]+$' -or $c -notmatch '^[a-z_]+$' -or $t -in 'logs','thread_turns','thread_items','thread_attachments'){continue}
+    $n=Read-CatalogRows $dbPath "SELECT count(*) FROM [$t] WHERE [$c]='$id'"
+    if($n){Show-Line "    $([IO.Path]::GetFileName($dbPath)) / $t.$c  $n"}
+   }
+  }catch{Show-Line "    Additional links unavailable in $([IO.Path]::GetFileName($dbPath))"}
+ }
+ if($cwd.StartsWith($chatRoot+'\',[StringComparison]::OrdinalIgnoreCase) -and $cwd.Substring($chatRoot.Length+1) -match '^\d{4}-\d\d-\d\d\\[\w-]+$'){
+  $out=Join-Path $cwd 'outputs'
+  if(Test-Physical $out){
+   Show-Line $divider DarkGray
+   Show-Line "  Workspace files  $(Get-DisplayName $out)" Cyan
+   Get-ChildItem -LiteralPath $out -File -ErrorAction SilentlyContinue | Select-Object -First $limit | ForEach-Object {Show-Line "    $(Get-DisplayName $_.Name)"}
+  }
+ }
+}
+
+function Show-InsideDatabases {
+ $root=Get-InsideDatabaseRoot
+ Show-Line "  $root" Gray
+ $notes=[ordered]@{
+  threads='1 chat ID, title, dates and file path'
+  thread_attachments='No separate row for receipt.png'
+  thread_turns='2 requests with times and status'
+  thread_items='2 questions and 2 replies'
+ }
+ $found=$false
+ $sql="SELECT json_group_array(name) FROM sqlite_master WHERE type='table' AND name IN ('threads','thread_attachments','thread_turns','thread_items')"
+ if(Test-Physical $root){
+  foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter '*.sqlite' -ErrorAction SilentlyContinue |
+    Where-Object {$_.Name -match '^(state|thread_history)_\d+\.sqlite$' -and (Test-Physical $_.FullName)} | Sort-Object Name)){
+   $found=$true
+   Show-Line "    +-- $($file.Name)" White
+   try{$tables=@(Read-CatalogRows $file.FullName $sql | ForEach-Object {$_})}catch{$tables=@()}
+   if(!$tables.Count){Show-Line '      No matching tables visible.';continue}
+   foreach($key in $notes.Keys){
+    if($tables -contains $key){Show-Line ('        {0,-20} {1}' -f $key,$notes[$key])}
+   }
+  }
+ }
+ if(!$found){Show-Line '    No matching chat databases found here.'}
+}
+
+
+function Wait-TourFrame([int]$Milliseconds){
+ # Consume the Enter that reveals the page before Read-Host sees it.
+ do{
+  if([Console]::KeyAvailable){
+   $press=[Console]::ReadKey($true)
+   if($press.Key -eq 'Enter'){return $false}
+   if($press.Key -eq 'Q'){ $tourInput.choice='q';return $false }
+   if($press.Key -in 'P','L'){ $tourInput.choice=$press.KeyChar;return $false }
+  }
+  $delay=[Math]::Min(15,$Milliseconds)
+  [Threading.Thread]::Sleep($delay)
+  $Milliseconds-=$delay
+ }while($Milliseconds -gt 0)
+ return $true
+}
+function Show-Inside {
+ $pages=@(
+@'
+#1 / 2    Let's walk through a real example.
+-
+!YOU     Two coffees at $4 each. Did I pay too much?
++        [ receipt.png ]   [ https://example.com/menu ]
+
+                                    .------------------------.
+           ( (         ) )          |         RECEIPT        |
+            ) )       ( (           |------------------------|
++        .-------.  .-------.       |  Coffee      2 x $4.50 |
++        |       |) |       |)      |                        |
++        \_______/  \_______/       |  PAID            $9.00 |
+         ---------  ---------       '~~^~~^~~^~~^~~^~~^~~^~~^'
+
+>CODEX   Yep. The receipt says $4.50 per cup.
+         That's 50 cents extra on each coffee.
+-
+!YOU     Can you put that in one line for me?
+
+>CODEX   $9 paid - $8 on the menu = $1 extra.
++        +-- saved to outputs/comparison.txt
+'@
+@'
+#2 / 2    So where did it all go?
+-
++01   JSONL   |   What happened in the chat?
+ Codex gives each chat an ID. Its JSONL file records events
+ in order, one per line, including messages and tool results.
+
+!In our example
+ The file held both questions, both replies, the menu link
+ and a full copy of receipt.png.
+ @SESSION@
+
+ Pasted screenshots may also leave a temporary copy here.
+ @TEMP@
+-
++02   SQLite   |   How do you find a chat again?
+ Codex stores titles, dates and file paths in a database so it
+ can list recent chats without opening every file. It also
+ groups messages and actions by chat and by request.
+
+!In our example
+ One chat ID links the price check and the summary.
+ @DATABASES@
+-
++03   The saved reply
+ We saved the final reply separately. Example path
++@OUTPUT@
+'@
+ )
+ $paths=@{
+  '@SESSION@'=Join-Path $base ('sessions\'+(Get-Date -Format 'yyyy-MM-dd').Replace('-','\')+'\rollout-*.jsonl')
+  '@TEMP@'=Join-Path $env:TEMP 'codex-clipboard-*.png'
+  '@OUTPUT@'=Join-Path $PWD.Path 'outputs\comparison.txt'
+ }
+ $paging=$Interactive -or (![Console]::IsOutputRedirected -and ![Console]::IsInputRedirected)
+ $canAnimate=$paging -and $color -and $Host.Name -eq 'ConsoleHost' -and ![Console]::IsInputRedirected
+ $index=0
+ while($index -lt $pages.Count){
+  $animate=$canAnimate
+  $tourInput=@{choice=$null}
+  if($paging){try{Clear-Host}catch{}}elseif($index){Show-Line ''}
+  Show-Line '  How does Codex store your data?                  Windows' White
+  Show-Line $divider DarkGray
+  foreach($line in ($pages[$index] -split '\r?\n')){
+   if($line -eq ' @DATABASES@'){Show-InsideDatabases;continue}
+   if($line -eq '-') {Show-Line $divider DarkGray;continue}
+   if(!$line){Show-Line '';continue}
+   $tint=switch($line[0]){
+    '#' {'Cyan'}
+    '+' {'White'}
+    '!' {'Cyan'}
+    '>' {'Green'}
+    default {'Gray'}
+   }
+   $text='  '+$line.Substring(1)
+   if($line.Contains('@')){foreach($key in $paths.Keys){$text=$text.Replace($key,$paths[$key])}}
+   if($animate -and $line[0] -in '#','!','>'){
+    if($line.StartsWith('>CODEX')){$animate=Wait-TourFrame 320}
+    for($pos=0;$pos -lt $text.Length;$pos++){
+     if(!$animate){Write-Host $text.Substring($pos) -ForegroundColor $tint -NoNewline;break}
+     $letter=$text[$pos]
+     Write-Host $letter -ForegroundColor $tint -NoNewline
+     $animate=Wait-TourFrame 9
+    }
+    Write-Host ''
+   }else{
+    Show-Line $text $tint
+    if($animate){$animate=Wait-TourFrame 45}
+   }
+  }
+  if(!$paging){$index++;continue}
+  $prompt=if($index -eq 0){'  [Enter] Where did it go?   [Q] Exit'}
+          else{'  [L] Longest chat   [P] Previous   [Enter] Finish   [Q] Exit'}
+  $key=if($tourInput.choice){[string]$tourInput.choice}else{Read-CleanerChoice $prompt}
+  if($null -eq $key -or $key -eq 'q'){return}
+  if($index -eq 1 -and $key -eq 'l'){
+   try{Clear-Host}catch{}
+   try{Show-LongestChat}catch{Show-Line '  Chat details unavailable.' Yellow}
+   $back=Read-CleanerChoice '  [A] All paths   [Enter] Back   [Q] Exit'
+   if($back -eq 'a'){
+    try{Show-LongestChat -AllPaths}catch{Show-Line '  Chat details unavailable.' Yellow}
+    $back=Read-CleanerChoice '  [Enter] Back   [Q] Exit'
+   }
+   if($null -eq $back -or $back -eq 'q'){return}
+   continue
+  }
+  if($key -eq 'p'){$index=[Math]::Max(0,$index-1);continue}
+  if($key -ne ''){continue}
+  $index++
+ }
+}
+
+
 function Format-Size([double]$Value){
  $u=0
  while($Value -ge 1000 -and $u -lt 4){$u++; $Value/=1000}
@@ -663,13 +1008,22 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
  return $report
 }
 function Show-Step($Label,$Index,$Total,$Path){
- if($Interactive -and ![Console]::IsOutputRedirected){
-  if($Index -gt 1 -and $Index -lt $Total -and $progressTimer.ElapsedMilliseconds -lt 80){return}
+ $preview=$Mode -eq 'simulate'
+ if($preview){$Label="DRY RUN | $Label"}
+ if(($Interactive -or $preview) -and ![Console]::IsOutputRedirected){
+  if(!$preview -and $Index -gt 1 -and $Index -lt $Total -and $progressTimer.ElapsedMilliseconds -lt 80){return}
   $progressTimer.Restart()
   $width=[Math]::Max(20,[Math]::Min(88,[Console]::WindowWidth-2))
   $line="  $Label  $Index/$Total"
-  if($Index -lt $Total){$line+="  $([IO.Path]::GetFileName($Path))"}
-  Write-Host ("`r"+$line.PadRight($width).Substring(0,$width)) -NoNewline -ForegroundColor Cyan
+  if($preview -or $Index -lt $Total){$line+="  $([IO.Path]::GetFileName($Path))"}
+  $frame=[char]13+$line.PadRight($width).Substring(0,$width)
+  if($preview){
+   # Repaint in place, with at most 40 short pauses per operation.
+   [Console]::Write($frame)
+   if(!$Plain -and ($Index-1) % [Math]::Ceiling($Total/40.0) -eq 0){
+    [Threading.Thread]::Sleep(30)
+   }
+  }else{Write-Host $frame -NoNewline -ForegroundColor Cyan}
   if($Index -eq $Total){Write-Host ''}
  }else{Show-Line "  [$Label $Index/$Total] $Path"}
 }
@@ -856,31 +1210,31 @@ function Get-ResetWorkingBytes {
 
 # Deliberately separate simulation from all write paths, including WAL checkpointing.
 function Show-ResetSimulation {
+ if($Interactive){try{Clear-Host}catch{}}
+ Show-Line '  DRY RUN   /   Preview only. No files will change.' Cyan
  Show-Line $divider DarkGray
- Show-Line '  DRY RUN   /   Simulated steps only' Cyan
  $working=Get-ResetWorkingBytes
  try{
   if($backup){Assert-Space ($backupBytes+$working) ($backupItems.Count+$stateTargets.Count) 'Backup and working space'}
   elseif($working){Assert-Space $working $stateTargets.Count 'Reset working space'}
  }catch{Show-Line "  [!] $($_.Exception.Message)" Yellow}
  if($backup){
-  $unit=if($backupItems.Count -eq 1){'file'}else{'files'}
-  Show-Line "  Would back up and size-check $($backupItems.Count) $unit."
-  if($Interactive -and ![Console]::IsOutputRedirected){
-   $i=0
-   foreach($item in $backupItems){$i++;Show-Step 'Would back up' $i $backupItems.Count $item.FullName}
-  }
+  $i=0
+  foreach($item in $backupItems){$i++;Show-Step Backup $i $backupItems.Count $item.FullName}
  }
- if($stateTargets.Count){
-  Show-Line "  Would clear history in $($stateTargets.Count) files and verify databases."
- }
- $count=0
+ $i=0
+ foreach($path in $stateTargets.Keys){$i++;Show-Step 'Clear history' $i $stateTargets.Count $path}
+ $i=0
  foreach($item in $plan){
   if($stateTargets.ContainsKey($item.FullName)){continue}
-  $count++
-  if($Interactive -and ![Console]::IsOutputRedirected){Show-Step 'Would remove' $count ($plan.Count-$stateTargets.Count) $item.FullName}
+  $i++
+  Show-Step Remove $i ($plan.Count-$stateTargets.Count) $item.FullName
  }
- if($count){Show-Line "  Would remove $count files."}
+ $i=0
+ foreach($tree in $selectedTrees){
+  $i++
+  Show-Step 'Remove worktree' $i $selectedTrees.Count $tree.Path
+ }
  Show-Line $divider DarkGray
  Show-Line '  Dry run complete. No files changed. No backup created.' Green
  $when=if($backup){'Potential savings after backup removal'}else{'Potential savings without a backup'}
@@ -1071,6 +1425,7 @@ function Read-CatalogRows($Path,$Sql){
  }finally{$db.Dispose()}
  if($json){ConvertFrom-Json -InputObject $json}
 }
+
 function Get-LocalCatalog {
  $threads=@{}
  $tasks=@{}
@@ -1391,6 +1746,7 @@ function Invoke-TreeGit($Directory,[string[]]$Arguments){
  }finally{$proc.Dispose()}
 }
 
+if($Mode -eq 'inside'){Show-Inside;return}
 function Get-TreeReport([string]$Path){
  $row=[pscustomobject]@{Path=$Path;Branch='-';Head='';Main='';Status='Unknown';RemoteRef='';Push='Not verified';Eligible=$false;CanRemove=$false;HasChanges=$false;Size=0L;Records=@()}
  try{
@@ -1611,9 +1967,11 @@ if($Mode -eq 'menu'){
    }catch{Show-Line "  Preview failed. $($_.Exception.Message)" Yellow}
    if($previewOK){Show-Line '  [1] Dry run  [2] Full reset  [3] Restore  [4] My chats  [Q] Quit' Cyan}
    else{Show-Line '  [R] Retry      [3] Restore      [4] My chats      [Q] Quit' Cyan}
+   Show-Line '  [I] How does Codex store your data?' White
    Show-Line $divider DarkGray
    $choice=Read-CleanerChoice '  Choose' -Separated
    if($null -eq $choice -or $choice -eq 'q'){return}
+   if($choice -eq 'i'){& $entry -Mode inside -Plain:$Plain -Interactive;continue}
    if($choice -eq '4'){
     $navigation=@{Quit=$false}
     Show-LocalCatalog $navigation
@@ -2023,7 +2381,7 @@ if($reset){
 
  if($dry){
   $i=0
-  foreach($f in $plan){$i++;$label=if($stateTargets.ContainsKey($f.FullName)){'Would clear history'}else{'Would remove'};Show-Step $label $i $plan.Count $f.FullName}
+  foreach($f in $plan){$i++;$label=if($stateTargets.ContainsKey($f.FullName)){'DRY RUN | Clear history'}else{'DRY RUN | Remove'};Show-Step $label $i $plan.Count $f.FullName}
   Show-Line '  Preview complete. No files changed. No backup created.' Green
   return
  }
@@ -2146,11 +2504,7 @@ if($Mode -in 'clean','reset','simulate'){
  }
  $prompt=if($reset){'  Type RESET to continue or press Enter to cancel'}else{"  ${action}? Type $word"}
  if((Read-CleanerChoice $prompt) -cne $word){Show-Line '  Cancelled.';return}
- if($simulate){
-  if($selectedTrees.Count -gt 6){Show-Line "  Would remove $($selectedTrees.Count) worktrees."}
-  else{foreach($tree in $selectedTrees){Show-Line "  Would remove worktree: $($tree.Path)"}}
-  Show-ResetSimulation;return
- }
+ if($simulate){Show-ResetSimulation;return}
  if(Test-Open){throw 'Close Codex first.'}
  Assert-Plan
  if($reset){
