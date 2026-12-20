@@ -177,7 +177,7 @@ function Show-LongestChat([switch]$AllPaths, $View, [switch]$Details) {
  $path=([string]$chat.path) -replace '^\\\\\?\\',''
  if($Details){Show-Line "  $(Get-DisplayName $path)"}
  $sessions=(Join-Path $base 'sessions')+'\'
- if($path.StartsWith($sessions,[StringComparison]::OrdinalIgnoreCase) -and $path.Substring($sessions.Length) -match ('^(\d{2,4}\\)*rollout-[\w.-]+-'+$id+'\.jsonl(\.zst)?$') -and (Test-Physical $path)){
+ if($path.StartsWith($sessions,[StringComparison]::OrdinalIgnoreCase) -and $path.Substring($sessions.Length) -match ('^\d{4}\\\d{2}\\\d{2}\\'+$rolloutName) -and $Matches.thread -eq $id -and (Test-Physical $path)){
   Show-Line "  Size  $(Format-Size ([IO.FileInfo]$path).Length)"
  }else{Show-Line '  File missing or not verified.' Yellow}
  if(!$Details){return}
@@ -536,7 +536,12 @@ function Test-ChatFile([string]$Path){
  foreach($a in $activePaths){if($a -and ($a+'\').StartsWith($folder,[StringComparison]::OrdinalIgnoreCase)){return $false}}
  return $true
 }
-$groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','memories','automations')
+# Codex manages memories as a separate Git repository. Only count it as kept space.
+$memoryStore='^memories_1\.sqlite(?:-(?:wal|shm|journal))?$'
+$groups=@('sessions','archived_sessions','sqlite','cache','dictation-history','automations')
+$rolloutUuid='[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
+$rolloutName='rollout-(?<day>\d{4}-\d\d-\d\d)T\d\d-\d\d-\d\d-(?<thread>'+$rolloutUuid+')(?:_'+$rolloutUuid+')?\.jsonl(?:\.zst)?$'
+$rolloutPath='^(?:sessions\\\d{4}\\\d{2}\\\d{2}|archived_sessions)\\'+$rolloutName
 $taskPattern='^automations\\[^\\]+\\automation\.toml$'
 # Only a confirmed full reset may remove the primary login file. Never back it up or restore it.
 $loginPath=Join-Path $base 'auth.json'
@@ -566,14 +571,14 @@ function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null,[ref]$
   $rel=$Path.Substring($base.Length+1)
   if($rel -match $taskPattern){return $true}
   if($rel -match '\.(sqlite|db)($|-)'){return ($rel.Replace('\','/') -cin $profiles.Keys)}
-  if($rel -match '^(sessions|archived_sessions)\\'){return $rel -match '^(sessions\\\d{4}\\\d{2}\\\d{2}|archived_sessions)\\rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-[a-f0-9-]{36}\.jsonl(\.zst)?$'}
+  if($rel -match $rolloutPath){return $true}
 
   if($rel -match '^cache\\computer-use\\computer-use-app-catalog\\[a-f0-9-]{36}\\(shell-apps|user-assist)\.json$'){return $true}
   if($rel -match '^cache\\(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)\\([a-f0-9]{16,64}|shell-apps|user-assist)\.json$'){return $true}
   if($rel -match '^dictation-history\\[a-f0-9]{64}\\(metadata\.json|\d{10}\.chunk)$'){return $true}
   if($rel -eq 'log\codex-tui.log' -or $rel -match $rootFiles){return $true}
   # Only ordinary name mismatches are optional. Unsafe paths and databases returned above.
-  if($null -ne $KeepExtra -and $rel -match '^(memories|cache|log|dictation-history)\\'){$KeepExtra.Value=$true}
+  if($null -ne $KeepExtra -and $rel -match '^(sessions|archived_sessions|cache|log|dictation-history)\\'){$KeepExtra.Value=$true}
  }
  return $false
 }
@@ -1049,6 +1054,7 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
  $mains=@{}
  foreach($item in $dbs){
   $rel=$item.FullName.Substring($prefix.Length).Replace('\','/')
+  if($Mode -in 'reset','simulate' -and $rel -match $memoryStore){continue}
   if($Mode -eq 'database' -and $rel -notmatch '^logs_2\.sqlite($|-)'){continue}
   if($rel -cmatch '^(.+)-(shm|wal)$' -and $Matches[1] -cin $profiles.Keys){
    $groupsWithWal[$Matches[1]]=$true
@@ -1477,8 +1483,8 @@ function Protect-TaskFiles {
   if($path.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase)){
    $rel=$path.Substring($databasePrefix.Length)
    if($rel -match $taskPattern){$label='Automations'}
-   elseif($rel -match '^(sessions|archived_sessions)\\.*-([a-f0-9-]{36})\.jsonl(\.zst)?$' -and $linked[$Matches[2]]){
-    $found[$Matches[2]]=$true
+   elseif($rel -match $rolloutPath -and $linked[$Matches.thread]){
+    $found[$Matches.thread]=$true
     $label='Chats (sessions, archived_sessions)'
    }elseif($path -eq $sessionIndex -and $linked.Count){$stateTargets[$path]=$f}
   }elseif($path.StartsWith($chatRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
@@ -1545,9 +1551,9 @@ function Get-LocalCatalog {
      if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
      if($file -is [IO.DirectoryInfo]){
       if($file.Name -match '^\d{2,4}$'){$dirs.Push($file.FullName)}
-     }elseif($file.Name -match '^rollout-(\d{4}-\d\d-\d\d)T.+-([a-f0-9-]{36})\.jsonl(\.zst)?$'){
-      $id=$Matches[2]
-      if(!$threads[$id]){$threads[$id]=@{date=$Matches[1]}}
+     }elseif($file.Name -match ('^'+$rolloutName)){
+      $id=$Matches.thread
+      if(!$threads[$id]){$threads[$id]=@{date=$Matches.day}}
       $threads[$id].archived=$group -eq 'archived_sessions'
      }
     }
@@ -2210,7 +2216,7 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
    $state.Skipped++;continue
   }
   foreach($f in $entries){
-   if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and $f.Name -notmatch $rootFiles){
+   if($reset -and $Kind -eq 'home' -and $dir -eq $rootPath -and $f.Name -notin $groups -and $f.Name -ne 'log' -and ($f.Name -notmatch $rootFiles -or $f.Name -match $memoryStore)){
     if($summary -and !($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){
      if($f -is [IO.FileInfo]){$state.Kept+=$f.Length}
      else{$state.Kept+=Measure-KeptFolder $f.FullName}

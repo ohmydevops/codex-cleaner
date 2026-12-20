@@ -151,7 +151,8 @@ if(Test-Path (Join-Path ([Environment]::SystemDirectory) 'icu.dll')){
 [IO.File]::WriteAllLines($index,[string[]]$rows)
 $archive=Join-Path $env:CODEX_HOME 'archived_sessions\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-000000000002.jsonl.zst'
 $task=Join-Path $env:CODEX_HOME 'automations\test\automation.toml'
-$null=New-Item -ItemType File -Path $archive,$task -Force
+$secondRollout=$archive.Replace('.jsonl.zst','_33333333-4444-5555-6666-777777777777.jsonl')
+$null=New-Item -ItemType File -Path $archive,$secondRollout,$task -Force
 [IO.File]::WriteAllLines($task,@('name = "Check access"','prompt = "secret-example"','status = "ACTIVE"','rrule = "FREQ=HOURLY"'))
 $hash=(Get-FileHash $index).Hash
 function Out-GridView {param([string]$Title,[switch]$Wait) $global:windowRows=@($input)}
@@ -199,7 +200,7 @@ $examples=Test-Menu @('1','','q','q')
 $sample=@([regex]::Matches($examples,'    - (Check access|Sample \d)') | ForEach-Object {$_.Value})
 if($examples -notmatch 'Local automations: 5' -or $examples -match 'secret-example' -or $sample.Count -ne 3 -or @($sample | Sort-Object -Unique).Count -ne 3){throw 'Expected three distinct task names'}
 Remove-Item -LiteralPath $extraTasks
-Remove-Item -LiteralPath $archive,$index,$task
+Remove-Item -LiteralPath $archive,$secondRollout,$index,$task
 $null=New-Item -ItemType Directory -Path "$env:CODEX_HOME\worktrees\return-stats" -Force
 
 $global:prompts=@()
@@ -261,7 +262,9 @@ if(!(& $tool scan -NoCode -NoLogs -NoWeb -Plain | Select-String 'eligible    0 f
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
 # Extra files in optional folders stay outside both the reset and its backup.
-$keptExtras=@('memories\MEMORY.md','memories\notes\item.txt','cache\extra.json','log\older.log','dictation-history\extra.txt')
+$keptExtras=@('memories\MEMORY.md','memories\memory_summary.md','memories\.git\HEAD','memories\.git\objects\aa\sample',
+ 'cache\extra.json','log\older.log','dictation-history\extra.txt','sessions\notes\item.txt','archived_sessions\extra.jsonl',
+ 'sessions\2026\01\02\rollout-2026-01-02T00-00-00-11111111-2222-3333-4444-555555555555_bad.jsonl')
 foreach($rel in $keptExtras){
  $null=New-Item -ItemType File -Path (Join-Path $env:CODEX_HOME $rel) -Force -Value 'protected-extra'
 }
@@ -270,13 +273,13 @@ foreach($interactive in $true,$false){
  if($report -match 'Incomplete scan|protected-extra'){throw 'Extra files blocked preview'}
  foreach($rel in $keptExtras){if($report.Contains($rel)){throw "Unexpected reset target: $rel"}}
 }
-$nestedDb=Join-Path $env:CODEX_HOME 'memories\unknown.db-wal'
+$nestedDb=Join-Path $env:CODEX_HOME 'sessions\unknown.db-wal'
 try{
  [IO.File]::WriteAllText($nestedDb,'private-fixture-content')
  $report=& $tool dry-run -Plain | Out-String
  if(!$report.Contains($nestedDb) -or $report -notmatch 'Unrecognized database file' -or $report -notmatch 'Reset blocked'){throw 'Nested database sidecar ignored'}
 }finally{[IO.File]::Delete($nestedDb)}
-$gitMarker=Join-Path $env:CODEX_HOME 'memories\notes\.git'
+$gitMarker=Join-Path $env:CODEX_HOME 'sessions\notes\.git'
 try{
  [IO.File]::WriteAllText($gitMarker,'gitdir: fixture')
  $report=& $tool dry-run -Plain | Out-String
@@ -365,8 +368,14 @@ $repo="$root\Documents\Codex\2025-08-14\new-chat\work\repo"
 $other="$root\Documents\Codex\my-project\app.js"
 foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\file"){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
 $nested=Join-Path (Split-Path $output) 'Credentials.json'
+$keptExtras+='memories_1.sqlite'
+[IO.File]::WriteAllText("$env:CODEX_HOME\memories_1.sqlite",'protected-extra')
+$dual=@($chat.Replace('.jsonl','_22222222-3333-4444-5555-666666666666.jsonl.zst'),
+ $secondRollout)
+foreach($path in $dual){[IO.File]::WriteAllText($path,'opaque-rollout')}
 [IO.File]::WriteAllText($nested,'protected-nested')
 $preview=& $tool dry-run -Plain 6>&1 | Out-String
+foreach($path in $dual){if(!$preview.Contains($path)){throw "Missing rollout in preview: $path"}}
 if($preview -match 'auth\.json\.|auth\.lock|cap_sid|installation_id|credentials\.json' -or $preview -notmatch 'sign-in file \(auth\.json\) is deleted without a backup'){throw 'Unexpected reset preview'}
 $global:answer='cancel'
 & $tool reset -Plain | Out-Null
@@ -374,9 +383,13 @@ if([IO.File]::ReadAllText($auth) -cne 'test-login' -or [IO.File]::GetLastWriteTi
 Start-Sleep -Seconds 1
 $global:answer='RESET'
 $completed=& $tool reset -Plain 6>&1 | Out-String
-foreach($rel in $keptExtras){
- if([IO.File]::ReadAllText((Join-Path $env:CODEX_HOME $rel)) -cne 'protected-extra'){throw "Reset changed $rel"}
+foreach($path in $dual){if(Test-Path -LiteralPath $path){throw 'Dual-ID rollout not reset'}}
+function Assert-KeptExtras {
+ foreach($rel in $keptExtras){
+  if([IO.File]::ReadAllText((Join-Path $env:CODEX_HOME $rel)) -cne 'protected-extra'){throw "Reset changed $rel"}
+ }
 }
+Assert-KeptExtras
 Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
 if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Reset changed maintenance marker'}
@@ -418,6 +431,7 @@ $digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().Comput
 
 $global:answer='RESTORE'
 $restore=& $tool restore -Plain 6>&1 | Out-String
+foreach($path in $dual){if([IO.File]::ReadAllText($path) -cne 'opaque-rollout'){throw 'Dual-ID rollout not restored'}}
 if($restore -notmatch 'will overwrite .* without a backup' -or $restore -match 'Back up every file'){throw 'Missing overwrite warning'}
 Assert-LoginFiles
 if([IO.File]::ReadAllText($auth) -ne 'new-login'){throw 'Restore replaced the login file'}
@@ -437,6 +451,7 @@ $before=@(Get-ChildItem "$root\.codex-cleaner-backups" -Directory).Count
 $global:backupChoice='N'
 $global:answer='RESET'
 $unbacked=& $mockTool reset -Plain 6>&1 | Out-String
+Assert-KeptExtras
 if($unbacked -match 'Backup saved in|delete this folder'){throw 'Stale backup shown'}
 if($unbacked -notmatch 'cannot undo'){throw 'Missing no-backup warning'}
 Assert-LoginFiles

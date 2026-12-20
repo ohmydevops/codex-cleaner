@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $source=[IO.File]::ReadAllText((Resolve-Path codex-cleaner.ps1))
-$root=Join-Path $PWD ('.fixtures\db # %23 '+[char]0x646+' '+[guid]::NewGuid().ToString())
+$root=Join-Path $PWD ('.fixtures\db # %23 '+[char]0x646+' '+[guid]::NewGuid().ToString('N').Substring(0,16))
 $env:USERPROFILE=$root
 $env:CODEX_HOME="$root\.codex"
 $env:LOCALAPPDATA="$root\local"
@@ -145,7 +145,8 @@ $desktop=Join-Path $env:CODEX_HOME 'sqlite\codex.db'
 $thread='11111111-2222-3333-4444-555555555555'
 $task=Join-Path $env:CODEX_HOME 'automations\a\automation.toml'
 $rollout=Join-Path $env:CODEX_HOME "sessions\2026\01\02\rollout-2026-01-02T00-00-00-$thread.jsonl"
-$null=New-Item -ItemType File -Path $task,$rollout -Force
+$branch=$rollout.Replace('.jsonl','_22222222-3333-4444-5555-666666666666.jsonl.zst')
+$null=New-Item -ItemType File -Path $task,$rollout,$branch -Force
 [IO.File]::WriteAllLines($task,@('kind = "heartbeat"','status = "ACTIVE"','rrule = "FREQ=HOURLY;INTERVAL=1"',('target_thread_id = "'+$thread+'"'),'prompt = "private-example"'))
 $taskHash=(Get-FileHash -LiteralPath $task).Hash
 $prefs=Join-Path $env:CODEX_HOME '.codex-global-state.json'
@@ -193,6 +194,7 @@ $real=& $fixture reset -Plain | Out-String
 foreach($screen in $trial,$real){
  if($screen -notmatch 'Local automations: 1' -or $screen -notmatch 'Hourly check' -or $screen -notmatch 'Chat: My chat' -or $screen -match 'private-example'){throw 'Missing or unsafe scheduled task warning'}
 }
+if(!(Test-Path -LiteralPath $branch)){throw 'Lost a dual-ID rollout linked to a retained automation'}
 if((Get-FileHash -LiteralPath $task).Hash -ne $taskHash -or !(Test-Path -LiteralPath $rollout) -or [IO.File]::ReadAllText($index) -match 'Other'){throw 'Wrong task or chat retention'}
 & $fixture check -Plain
 foreach($p in $prefs,"$prefs.bak"){
