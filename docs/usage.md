@@ -77,6 +77,8 @@ The bars compare the reset categories. Total usage includes Codex home, browser 
 
 ## Full reset
 
+On Windows, reset leaves unrecognized files in `memories`, `cache`, `log` and `dictation-history` under `.codex` out of the removal plan and backup. For example, `memories\MEMORY.md` stays in place. Unknown database files, unsafe paths and unreadable folders still block reset.
+
 Windows walks through storage, local data and automations, Git worktrees, backup and final confirmation. Run `./codex-cleaner.ps1 worktrees` to inspect only. Step 3 defaults to removing clean worktrees, including detached ones, when any locally cached remote branch contains the HEAD commit. No fetch runs. Press **Enter** for the DEFAULT column, **K** to keep all, or **A** then type `ALL` to include unpushed and dirty worktrees. KEEP* entries remain protected. Only typing `RESET` in a real reset applies changes. Git retains branches. All can force removal of dirty worktrees, losing local changes and untracked files. Detached commits may become unreachable. **Ignored files can be lost. Worktrees are excluded from backups.**
 
 The inspector checks direct folders and one nested project level under `~/.codex/worktrees`. Locked and uncertain checkouts stay. Dangling flags include detached commits outside branches and tags, broken links, and stale registrations visible through a discovered repository. No pruning runs.

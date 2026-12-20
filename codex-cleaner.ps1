@@ -541,7 +541,8 @@ $taskPattern='^automations\\[^\\]+\\automation\.toml$'
 # Only a confirmed full reset may remove the primary login file. Never back it up or restore it.
 $loginPath=Join-Path $base 'auth.json'
 $protectedFilePattern='^(cap_sid|installation_id|\.?(auth|credentials|oauth|tokens?|access_token|refresh_token|id_token|api_key)(\..+)?)$'
-function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
+function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null,[ref]$KeepExtra){
+ if($null -ne $KeepExtra){$KeepExtra.Value=$false}
  $leaf=[IO.Path]::GetFileName($Path)
  if($leaf -eq 'config.toml'){return $false}
  if($leaf -match $protectedFilePattern -and !($Full -and $Path -eq $loginPath)){return $false}
@@ -568,9 +569,11 @@ function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null){
   if($rel -match '^(sessions|archived_sessions)\\'){return $rel -match '^(sessions\\\d{4}\\\d{2}\\\d{2}|archived_sessions)\\rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-[a-f0-9-]{36}\.jsonl(\.zst)?$'}
 
   if($rel -match '^cache\\computer-use\\computer-use-app-catalog\\[a-f0-9-]{36}\\(shell-apps|user-assist)\.json$'){return $true}
-  if($rel -match '^cache\\'){return $rel -match '^cache\\(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)\\([a-f0-9]{16,64}|shell-apps|user-assist)\.json$'}
-  if($rel -match '^dictation-history\\'){return $rel -match '^dictation-history\\[a-f0-9]{64}\\(metadata\.json|\d{10}\.chunk)$'}
-  return ($rel -eq 'log\codex-tui.log' -or $rel -match $rootFiles)
+  if($rel -match '^cache\\(codex_apps_server_info|codex_apps_tools|codex_app_directory|computer-use|remote_plugin_catalog)\\([a-f0-9]{16,64}|shell-apps|user-assist)\.json$'){return $true}
+  if($rel -match '^dictation-history\\[a-f0-9]{64}\\(metadata\.json|\d{10}\.chunk)$'){return $true}
+  if($rel -eq 'log\codex-tui.log' -or $rel -match $rootFiles){return $true}
+  # Only ordinary name mismatches are optional. Unsafe paths and databases returned above.
+  if($null -ne $KeepExtra -and $rel -match '^(memories|cache|log|dictation-history)\\'){$KeepExtra.Value=$true}
  }
  return $false
 }
@@ -2275,7 +2278,8 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
      continue
     }
     if($Kind -eq 'home' -and $first -eq 'automations' -and $sub -notmatch $taskPattern){continue}
-    if(Test-Target $f.FullName $true $scanDirs){
+    $keepExtra=$false
+    if(Test-Target $f.FullName $true $scanDirs ([ref]$keepExtra)){
      $plan.Add($f)
      if($Kind -eq 'home' -and (Get-DatabaseName $f.FullName)){$dbTargets[$f.FullName]=$f}
      if($Kind -eq 'home' -and $sub -in '.codex-global-state.json','.codex-global-state.json.bak'){$jsonTargets[$f.FullName]=$f}
@@ -2294,6 +2298,9 @@ function Add-Tree([string]$Root,[string]$Group,[string]$Kind='read'){
       }
      }
      $totals[$label]+=$n
+    }
+    elseif($keepExtra){
+     if($summary){$state.Kept+=$n}
     }
     elseif($Kind -eq 'home' -or $match){
      $reason=if($Kind -eq 'home' -and $sub -match '\.(sqlite|db)($|-)' -and $sub.Replace('\','/') -cnotin $profiles.Keys){

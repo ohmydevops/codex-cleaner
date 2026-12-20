@@ -260,6 +260,28 @@ if(!(& $tool list -NoWeb -NoLogs -Plain | Select-String 'aaaaaaaaaaaaaaaa_0')){t
 if(!(& $tool scan -NoCode -NoLogs -NoWeb -Plain | Select-String 'eligible    0 files')){throw 'Empty selection failed'}
 try{& $tool auto -Plain | Out-Null;throw "Did not block"}catch{if($_.Exception.Message -notlike 'Close Codex*'){throw}}
 $global:busy=$false
+# Extra files in optional folders stay outside both the reset and its backup.
+$keptExtras=@('memories\MEMORY.md','memories\notes\item.txt','cache\extra.json','log\older.log','dictation-history\extra.txt')
+foreach($rel in $keptExtras){
+ $null=New-Item -ItemType File -Path (Join-Path $env:CODEX_HOME $rel) -Force -Value 'protected-extra'
+}
+foreach($interactive in $true,$false){
+ $report=& $tool dry-run -Interactive:$interactive -Plain | Out-String
+ if($report -match 'Incomplete scan|protected-extra'){throw 'Extra files blocked preview'}
+ foreach($rel in $keptExtras){if($report.Contains($rel)){throw "Unexpected reset target: $rel"}}
+}
+$nestedDb=Join-Path $env:CODEX_HOME 'memories\unknown.db-wal'
+try{
+ [IO.File]::WriteAllText($nestedDb,'private-fixture-content')
+ $report=& $tool dry-run -Plain | Out-String
+ if(!$report.Contains($nestedDb) -or $report -notmatch 'Unrecognized database file' -or $report -notmatch 'Reset blocked'){throw 'Nested database sidecar ignored'}
+}finally{[IO.File]::Delete($nestedDb)}
+$gitMarker=Join-Path $env:CODEX_HOME 'memories\notes\.git'
+try{
+ [IO.File]::WriteAllText($gitMarker,'gitdir: fixture')
+ $report=& $tool dry-run -Plain | Out-String
+ if($report -notmatch 'Reset blocked' -or !$report.Contains('notes\item.txt')){throw 'Unsafe parent ignored'}
+}finally{[IO.File]::Delete($gitMarker)}
 # Blockers must identify the offending path without exposing file contents.
 $unknown=Join-Path $env:CODEX_HOME 'state_999.sqlite'
 $compressed="$chat.zst"
@@ -352,6 +374,9 @@ if([IO.File]::ReadAllText($auth) -cne 'test-login' -or [IO.File]::GetLastWriteTi
 Start-Sleep -Seconds 1
 $global:answer='RESET'
 $completed=& $tool reset -Plain 6>&1 | Out-String
+foreach($rel in $keptExtras){
+ if([IO.File]::ReadAllText((Join-Path $env:CODEX_HOME $rel)) -cne 'protected-extra'){throw "Reset changed $rel"}
+}
 Assert-LoginFiles
 if(Test-Path -LiteralPath $auth){throw 'Reset kept the login file'}
 if(!(Test-Path -LiteralPath $marker) -or (Get-Item -LiteralPath $marker).Length){throw 'Reset changed maintenance marker'}
