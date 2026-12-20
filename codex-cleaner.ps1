@@ -878,7 +878,9 @@ function Clear-ThreadSettings($Db){
  $null=$Db.Scalar('INSERT INTO reset_ids SELECT value FROM json_each(?1)',0,(ConvertTo-Json -InputObject $drop -Compress))
  # Keep JSON types and unrelated fields intact. Walk migration lists backwards
  # so removing an array entry never changes the index of the next removal.
- $paths=$Db.Query(@'
+ # Desktop scopes pending assignments by "local:<Codex home>". Match only
+ # direct array elements for this home, using SQLite's JSON path escaping.
+ $paths=$Db.Scalar(@'
 SELECT json_group_array(json_object('k',k,'p',p,'v',v)) FROM (
  SELECT DISTINCT s.key k,j.fullkey p,CASE WHEN typeof(j.key)='integer' THEN j.atom END v
  FROM settings s,json_tree(CASE WHEN json_valid(s.value) THEN s.value END) j
@@ -887,12 +889,14 @@ SELECT json_group_array(json_object('k',k,'p',p,'v',v)) FROM (
          OR s.key GLOB 'electron-owner-value:thread-workspace-root-hints:?*')
         AND j.path='$' AND j.key IN (SELECT id FROM reset_ids))
     OR (s.key GLOB 'electron-owner-value:app-server-projects-migration-by-host:?*'
-        AND (j.path IN ('$','$.local') OR j.path GLOB '$.local.*' OR j.path GLOB '$.local[[]*')
+        AND (j.path IN ('$','$.local') OR j.path GLOB '$.local.*' OR j.path GLOB '$.local[[]*'
+             OR (typeof(j.key)='integer' AND j.type='text'
+                 AND j.path = '$.' || json_quote(?1) || '.pendingThreadAssignmentIds'))
         AND (j.key IN (SELECT id FROM reset_ids)
              OR (typeof(j.key)='integer' AND j.atom IN (SELECT id FROM reset_ids))))
  ORDER BY j.id DESC
 )
-'@)
+'@,0,('local:'+$defaultHome))
  foreach($entry in (ConvertFrom-Json -InputObject $paths)){
   $null=$Db.Scalar(@'
 UPDATE settings SET value=json_remove(value,json_extract(?1,'$.p'))

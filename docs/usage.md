@@ -106,6 +106,8 @@ When local automations exist, reset shows their count and up to three random exa
 
 On Windows, reset removes known local chat IDs from desktop search contexts, permission maps, output paths, workspace hints and local project migration lists. It keeps entries for retained automation chats. An old local search key can identify a chat even after its session is gone. Unknown IDs and unrecognized formats stay in place.
 
+For desktop project migration, reset also checks `pendingThreadAssignmentIds` under the exact `local:<Codex home>` key. It leaves other homes and remote hosts alone. An ID left only in this list by an earlier reset cannot identify a deleted chat on its own.
+
 Delete also removes the immediate folder of each deleted `automation.toml` if it is empty. Existing empty folders without a definition and folders with other files stay in place.
 
 Both Keep and Delete clear run history. Keeping a task cannot recreate a chat lost in an earlier reset.

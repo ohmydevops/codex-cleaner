@@ -148,6 +148,7 @@ $fileOnly='cccccccc-2222-3333-4444-555555555555'
 $remote='bbbbbbbb-2222-3333-4444-555555555555'
 $maps=@('heartbeat-thread-permissions-by-id','electron-owner-value:thread-projectless-output-directories:fixture','electron-owner-value:thread-workspace-root-hints:fixture')
 $migration='electron-owner-value:app-server-projects-migration-by-host:fixture'
+$homeKey='local:'+$env:CODEX_HOME
 function Assert-ThreadSettings($Db,[bool]$Keep){
  foreach($key in $maps){
   $obj=ConvertFrom-Json -InputObject ($Db.Query("SELECT value FROM settings WHERE key='$key'"))
@@ -155,6 +156,10 @@ function Assert-ThreadSettings($Db,[bool]$Keep){
  }
  $obj=ConvertFrom-Json -InputObject ($Db.Query("SELECT value FROM settings WHERE key='$migration'"))
  $expected=if($Keep){"$thread,$remote"}else{$remote}
+ if(($obj.$homeKey.pendingThreadAssignmentIds -join ',') -ne $expected -or
+    $obj.$homeKey.projectsMigrated -ne $true -or $obj.$homeKey.unknown[0] -ne $stale -or
+    $obj.('remote:'+$env:CODEX_HOME).pendingThreadAssignmentIds[0] -ne $stale -or
+    $obj.($homeKey+'-other').pendingThreadAssignmentIds[0] -ne $stale){throw 'Incorrect desktop migration assignments'}
  if(($obj.local.ids -join ',') -ne $expected -or $obj.remote.ids[0] -ne $stale -or $obj.local.refs.$stale -or $obj.local.refs.$remote -ne 'ok'){throw 'Incorrect migration metadata'}
  if($Db.Query("SELECT count(*) FROM settings WHERE key GLOB 'search-mcp-context:*'") -ne (1+[int]$Keep) -or
     $Db.Query("SELECT count(*) FROM settings WHERE key GLOB 'search-mcp-context:*remote*'") -ne 1 -or
@@ -196,7 +201,15 @@ try{
   $null=$db.Query("INSERT INTO settings VALUES('$key','$map')")
  }
  $value='{"remote":{"ids":["'+$stale+'"]},"local":{"ids":["'+$stale+'","'+$thread+'","'+$stale+'","'+$remote+'"],"refs":{"'+$stale+'":"drop","'+$remote+'":"ok"}}}'
- $null=$db.Query("INSERT INTO settings VALUES('$migration','$value'),('unrelated','$stale'),('electron-owner-value:thread-workspace-root-hints:unknown','bad')")
+ $hosts=ConvertFrom-Json $value
+ $hosts | Add-Member NoteProperty $homeKey @{
+  version=1;projectsMigrated=$true;threadAssignmentsMigrated=$false
+  pendingThreadAssignmentIds=@($stale,$thread,$fileOnly,$stale,$remote);unknown=@($stale)
+ }
+ foreach($key in ('remote:'+$env:CODEX_HOME),($homeKey+'-other')){
+  $hosts | Add-Member NoteProperty $key @{pendingThreadAssignmentIds=@($stale)}
+ }
+ $null=$db.Scalar("INSERT INTO settings VALUES('$migration',?1),('unrelated','$stale'),('electron-owner-value:thread-workspace-root-hints:unknown','bad')",0,($hosts | ConvertTo-Json -Depth 6 -Compress))
  foreach($pair in @("local,$thread","local,$stale","remote,$remote")){
   $key='search-mcp-context:'+ (ConvertTo-Json -InputObject ($pair.Split(',')) -Compress)
   $null=$db.Query("INSERT INTO settings VALUES('$key','{}')")
