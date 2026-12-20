@@ -143,11 +143,31 @@ if(!(Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath "$file-wal") -or 
 # Known settings and project rows share stores with chat data. Use a small, pinned test schema.
 $desktop=Join-Path $env:CODEX_HOME 'sqlite\codex.db'
 $thread='11111111-2222-3333-4444-555555555555'
+$stale='aaaaaaaa-2222-3333-4444-555555555555'
+$fileOnly='cccccccc-2222-3333-4444-555555555555'
+$remote='bbbbbbbb-2222-3333-4444-555555555555'
+$maps=@('heartbeat-thread-permissions-by-id','electron-owner-value:thread-projectless-output-directories:fixture','electron-owner-value:thread-workspace-root-hints:fixture')
+$migration='electron-owner-value:app-server-projects-migration-by-host:fixture'
+function Assert-ThreadSettings($Db,[bool]$Keep){
+ foreach($key in $maps){
+  $obj=ConvertFrom-Json -InputObject ($Db.Query("SELECT value FROM settings WHERE key='$key'"))
+  if($obj.$stale -or $obj.$fileOnly -or [bool]$obj.$thread -ne $Keep -or $obj.$remote.ok -ne $true -or $obj.theme -ne 'dark'){throw "Incorrect map $key"}
+ }
+ $obj=ConvertFrom-Json -InputObject ($Db.Query("SELECT value FROM settings WHERE key='$migration'"))
+ $expected=if($Keep){"$thread,$remote"}else{$remote}
+ if(($obj.local.ids -join ',') -ne $expected -or $obj.remote.ids[0] -ne $stale -or $obj.local.refs.$stale -or $obj.local.refs.$remote -ne 'ok'){throw 'Incorrect migration metadata'}
+ if($Db.Query("SELECT count(*) FROM settings WHERE key GLOB 'search-mcp-context:*'") -ne (1+[int]$Keep) -or
+    $Db.Query("SELECT count(*) FROM settings WHERE key GLOB 'search-mcp-context:*remote*'") -ne 1 -or
+    $Db.Query("SELECT count(*) FROM settings WHERE key='unrelated' AND value='$stale'") -ne 1 -or
+    $Db.Query("SELECT count(*) FROM settings WHERE key='electron-owner-value:thread-workspace-root-hints:unknown' AND value='bad'") -ne 1){throw 'Unexpected search or unrelated settings'}
+}
 $task=Join-Path $env:CODEX_HOME 'automations\a\automation.toml'
 $rollout=Join-Path $env:CODEX_HOME "sessions\2026\01\02\rollout-2026-01-02T00-00-00-$thread.jsonl"
 $branch=$rollout.Replace('.jsonl','_22222222-3333-4444-5555-666666666666.jsonl.zst')
 $null=New-Item -ItemType File -Path $task,$rollout,$branch -Force
 [IO.File]::WriteAllLines($task,@('kind = "heartbeat"','status = "ACTIVE"','rrule = "FREQ=HOURLY;INTERVAL=1"',('target_thread_id = "'+$thread+'"'),'prompt = "private-example"'))
+$archiveOnly=Join-Path $env:CODEX_HOME "archived_sessions\rollout-2026-01-02T00-00-00-$fileOnly.jsonl.zst"
+$null=New-Item -ItemType File -Path $archiveOnly -Force
 $taskHash=(Get-FileHash -LiteralPath $task).Hash
 $prefs=Join-Path $env:CODEX_HOME '.codex-global-state.json'
 $json='{"local-projects":{"p":{"name":"Design","rootPaths":["C:\\Projects"]}},"project-order":["p"],"project-appearances":{"p":"pink"},"thread-project-assignments":{"t":"p"},"electron-persisted-atom-state":{"prompt-history":["secret"],"theme":"dark"}}'
@@ -171,6 +191,16 @@ try{
   "INSERT INTO automations VALUES('a','Hourly check','p','ACTIVE','FREQ=HOURLY;INTERVAL=1','$thread')","INSERT INTO automation_runs(automation_id) VALUES('a')",
   'INSERT INTO codex_schema_migrations VALUES(34)',"INSERT INTO threads VALUES('$thread','My chat',''),('other','Unrelated','')"
  )){$null=$db.Query($sql)}
+ foreach($key in $maps){
+  $map='{"'+$fileOnly+'":"file","'+$thread+'":"keep","'+$stale+'":"drop","'+$remote+'":{"ok":true},"theme":"dark"}'
+  $null=$db.Query("INSERT INTO settings VALUES('$key','$map')")
+ }
+ $value='{"remote":{"ids":["'+$stale+'"]},"local":{"ids":["'+$stale+'","'+$thread+'","'+$stale+'","'+$remote+'"],"refs":{"'+$stale+'":"drop","'+$remote+'":"ok"}}}'
+ $null=$db.Query("INSERT INTO settings VALUES('$migration','$value'),('unrelated','$stale'),('electron-owner-value:thread-workspace-root-hints:unknown','bad')")
+ foreach($pair in @("local,$thread","local,$stale","remote,$remote")){
+  $key='search-mcp-context:'+ (ConvertTo-Json -InputObject ($pair.Split(',')) -Compress)
+  $null=$db.Query("INSERT INTO settings VALUES('$key','{}')")
+ }
  $metadata=$db.Query("SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql)) FROM (SELECT * FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name)")
  $sha=[Security.Cryptography.SHA256]::Create()
  try{$fingerprint=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($metadata))).Replace('-','')}finally{$sha.Dispose()}
@@ -195,6 +225,7 @@ foreach($screen in $trial,$real){
  if($screen -notmatch 'Local automations: 1' -or $screen -notmatch 'Hourly check' -or $screen -notmatch 'Chat: My chat' -or $screen -match 'private-example'){throw 'Missing or unsafe scheduled task warning'}
 }
 if(!(Test-Path -LiteralPath $branch)){throw 'Lost a dual-ID rollout linked to a retained automation'}
+if(Test-Path -LiteralPath $archiveOnly){throw 'Unlinked archive retained'}
 if((Get-FileHash -LiteralPath $task).Hash -ne $taskHash -or !(Test-Path -LiteralPath $rollout) -or [IO.File]::ReadAllText($index) -match 'Other'){throw 'Wrong task or chat retention'}
 & $fixture check -Plain
 foreach($p in $prefs,"$prefs.bak"){
@@ -205,6 +236,7 @@ foreach($p in $prefs,"$prefs.bak"){
 }
 $db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$false)
 try{
+ Assert-ThreadSettings $db $true
  if($db.Query("SELECT count(*) FROM projects p JOIN project_roots r ON r.project_id=p.id JOIN automations a ON a.project_id=p.id WHERE p.name='Design' AND p.position=2 AND r.path='C:\Projects'") -ne '1' -or
     $db.Query("SELECT count(*) FROM automations WHERE status='ACTIVE' AND rrule='FREQ=HOURLY;INTERVAL=1' AND target_thread_id='$thread'") -ne '1' -or
     $db.Query('SELECT version FROM codex_schema_migrations') -ne '34' -or
@@ -216,13 +248,23 @@ try{
 'PASS retained project structure, settings, automations, migrations and cleared chat data'
 $script:taskChoice='D'
 $script:backupChoice='Y'
+$extra=Join-Path $env:CODEX_HOME 'automations\b\automation.toml'
+$note=Join-Path (Split-Path $extra) 'notes.txt'
+$null=New-Item -ItemType File -Path $extra,$note -Force
+[IO.File]::WriteAllText($extra,'status = "PAUSED"')
+[IO.File]::WriteAllText($note,'preserve')
 $deleted=& $fixture reset -Plain | Out-String
+if((Test-Path (Split-Path $task)) -or (Test-Path $extra) -or [IO.File]::ReadAllText($note) -ne 'preserve'){throw 'Incorrect automation directory cleanup'}
 if($deleted -notmatch 'Delete all automations' -or (Test-Path $task) -or (Test-Path $rollout) -or (Test-Path $index)){throw 'Delete choice failed'}
 $db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$false)
 try{
+ Assert-ThreadSettings $db $false
  if($db.Query('SELECT count(*) FROM automations') -ne '0' -or $db.Query('SELECT count(*) FROM threads') -ne '0' -or $db.Query('SELECT count(*) FROM projects') -ne '1'){throw 'Database task deletion failed'}
 }finally{$db.Dispose()}
 & $fixture restore -Plain | Out-Null
+$db=[CodexCleaner.WindowsSQLiteV3]::new($desktop,$false)
+try{Assert-ThreadSettings $db $true}finally{$db.Dispose()}
+'PASS local thread metadata, remote settings and empty automation directory cleanup'
 if((Get-FileHash $task).Hash -ne $taskHash -or !(Test-Path $rollout)){throw 'Restore task failed'}
 'PASS delete tasks, keep projects, restore definitions'
 # Read a live WAL, prefer explicit names and never expose the first user message.

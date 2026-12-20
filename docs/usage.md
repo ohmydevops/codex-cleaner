@@ -104,6 +104,10 @@ When local automations exist, reset shows their count and up to three random exa
 - **D** removes all local schedules, including paused and standalone tasks, and resets their chats.
 - **Q** cancels.
 
+On Windows, reset removes known local chat IDs from desktop search contexts, permission maps, output paths, workspace hints and local project migration lists. It keeps entries for retained automation chats. An old local search key can identify a chat even after its session is gone. Unknown IDs and unrecognized formats stay in place.
+
+Delete also removes the immediate folder of each deleted `automation.toml` if it is empty. Existing empty folders without a definition and folders with other files stay in place.
+
 Both Keep and Delete clear run history. Keeping a task cannot recreate a chat lost in an earlier reset.
 
 Windows simulation asks the same question. At the Windows automation prompt, press **V** to view the same examples in a separate window. Close it to return to the choice. In the classic console, the Persian font stays active until you choose. Standalone Windows dry-run assumes Keep. The Bash preview shows the maximum removal scope.

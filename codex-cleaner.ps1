@@ -850,6 +850,60 @@ function Clear-PreferenceCopy([string]$Path){
 }
 
 
+# Only local IDs are eligible. Explicit local search keys also identify stale
+# chats from older resets. Keep remote hosts and retained automation targets.
+function Clear-ThreadSettings($Db){
+ $local=@{}
+ foreach($id in $chatInfo.Keys){$local[$id]=$true}
+ foreach($file in $plan){
+  if($file.FullName.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase) -and $file.FullName.Substring($databasePrefix.Length) -match $rolloutPath){
+   $local[$Matches.thread]=$true
+  }
+ }
+ $keys=$Db.Query("SELECT json_group_array(DISTINCT key) FROM settings WHERE key GLOB 'search-mcp-context:*'")
+ $removed=0
+ foreach($key in (ConvertFrom-Json -InputObject $keys)){
+  if($key -cmatch ('^search-mcp-context:\[\s*"local"\s*,\s*"('+$rolloutUuid+')"\s*\]$')){
+   $id=$Matches[1]
+   if(!$linked[$id]){
+    $local[$id]=$true
+    $null=$Db.Scalar('DELETE FROM settings WHERE key=?1',0,$key)
+    $removed+=[long]$Db.Query('SELECT changes()')
+   }
+  }
+ }
+ $drop=@($local.Keys | Where-Object {$_ -match "^$rolloutUuid$" -and !$linked[$_]})
+ if(!$drop.Count){return $removed}
+ $null=$Db.Query('CREATE TEMP TABLE reset_ids(id TEXT PRIMARY KEY COLLATE NOCASE)')
+ $null=$Db.Scalar('INSERT INTO reset_ids SELECT value FROM json_each(?1)',0,(ConvertTo-Json -InputObject $drop -Compress))
+ # Keep JSON types and unrelated fields intact. Walk migration lists backwards
+ # so removing an array entry never changes the index of the next removal.
+ $paths=$Db.Query(@'
+SELECT json_group_array(json_object('k',k,'p',p,'v',v)) FROM (
+ SELECT DISTINCT s.key k,j.fullkey p,CASE WHEN typeof(j.key)='integer' THEN j.atom END v
+ FROM settings s,json_tree(CASE WHEN json_valid(s.value) THEN s.value END) j
+ WHERE ((s.key='heartbeat-thread-permissions-by-id'
+         OR s.key GLOB 'electron-owner-value:thread-projectless-output-directories:?*'
+         OR s.key GLOB 'electron-owner-value:thread-workspace-root-hints:?*')
+        AND j.path='$' AND j.key IN (SELECT id FROM reset_ids))
+    OR (s.key GLOB 'electron-owner-value:app-server-projects-migration-by-host:?*'
+        AND (j.path IN ('$','$.local') OR j.path GLOB '$.local.*' OR j.path GLOB '$.local[[]*')
+        AND (j.key IN (SELECT id FROM reset_ids)
+             OR (typeof(j.key)='integer' AND j.atom IN (SELECT id FROM reset_ids))))
+ ORDER BY j.id DESC
+)
+'@)
+ foreach($entry in (ConvertFrom-Json -InputObject $paths)){
+  $null=$Db.Scalar(@'
+UPDATE settings SET value=json_remove(value,json_extract(?1,'$.p'))
+WHERE key=json_extract(?1,'$.k') AND CASE WHEN json_valid(value) THEN
+ json_type(value,json_extract(?1,'$.p')) IS NOT NULL AND
+ (json_extract(?1,'$.v') IS NULL OR json_extract(value,json_extract(?1,'$.p'))=json_extract(?1,'$.v')) END
+'@,0,(ConvertTo-Json -InputObject $entry -Compress))
+ }
+ return $removed
+}
+
 # Named user tables are cleared only after their complete schema matches a reviewed profile.
 # Retain migration history so Codex does not rerun already applied migrations.
 function Clear-DatabaseCopy([string]$Path,[string]$Name){
@@ -886,6 +940,7 @@ function Clear-DatabaseCopy([string]$Path,[string]$Name){
    if('settings' -in $tables){
     $null=$db.Query("DELETE FROM settings WHERE $historyWhere")
     $saved['settings']=[long]$saved['settings']-[long]$db.Query('SELECT changes()')
+    $saved['settings']-=(Clear-ThreadSettings $db)
    }
    foreach($table in $tables){
     if($table -in $keep -or $table.StartsWith('sqlite_')){continue}
@@ -2658,6 +2713,12 @@ foreach($f in $plan){
   if(!(Test-Target $f.FullName $reset)){continue}
   [IO.File]::Delete($f.FullName)
   $bytes+=$f.Length;$removed++
+  if($reset -and $deleteTasks -and $f.FullName.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase) -and $f.FullName.Substring($databasePrefix.Length) -match $taskPattern){
+   $folder=$f.DirectoryName
+   if((Test-Physical $folder) -and ![IO.Directory]::GetFileSystemEntries($folder).Length){
+    [IO.Directory]::Delete($folder,$false)
+   }
+  }
   Show-Step Removed $removed ($plan.Count-$stateTargets.Count) $f.FullName
  }catch{Write-Warning $_.Exception.Message}
 }
