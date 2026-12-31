@@ -2068,6 +2068,7 @@ function Show-ResetBreakdown([long]$Recoverable){
   $bar=('#'*$n)+('.'*(16-$n))
   Show-Line ('  {0,-35}  {1}  {2,11}' -f $k,$bar,(Format-Size $totals[$k])) White
  }
+ Show-Line '  Keeps Git repos, config.toml, MCP settings, skills, plugins and cloud data.' White
 }
 function Show-SpaceSummary([long]$Used,[long]$Recoverable){
  Show-Line $divider DarkGray

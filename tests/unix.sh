@@ -50,7 +50,7 @@ for mock_platform in "$(uname -s)"; do
  # Bypass only the terminal check so CI can supply the menu choices.
  menu=$(sed '/^if .*mode == menu .*mode=scan/d' "$script")
  result=$(bash -c "$menu" cleaner menu --plain <<< 'q')
- [[ $result == *'Pasted images (Temp)'*'ESTIMATED SPACE FREED'*'Preview only'*'[1] Review full reset'*'[2] Restore backup'* ]]
+ [[ $result == *'Pasted images (Temp)'*'ESTIMATED SPACE FREED'*'MCP settings'*'Preview only'*'[1] Review full reset'*'[2] Restore backup'* ]]
  [[ $result != *'REVIEW CHANGES'* && $result != *'[3]'* && $result != *'] Remove '* ]]
  result=$(bash -c "$menu" cleaner menu --plain <<< $'3\n\nr\nq')
  [[ $result == *'FULL RESET PREVIEW'*'FULL RESET PREVIEW'* && $result != *'Toggle'* && $result != *'REVIEW CHANGES'* ]]

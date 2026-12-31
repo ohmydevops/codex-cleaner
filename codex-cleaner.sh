@@ -1111,7 +1111,7 @@ if ((reset)); then
  fi
  printf '  Deletes past chat work and outputs in Documents/Codex.%s\n' "$z"
  ((has_auth)) && printf '%s  Deletes auth.json without backup. You may need to sign in again.%s\n' "$y" "$z"
- echo '  Keeps Git repos, config.toml, skills, plugins and cloud data.'
+ echo '  Keeps Git repos, config.toml, MCP settings, skills, plugins and cloud data.'
  if [[ $mode == dry-run ]];then
   if ((interactive));then
    printf '%s  Preview only. No files changed.%s\n' "$g" "$z"

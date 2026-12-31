@@ -241,7 +241,7 @@ $review=Test-Menu @('2','','','','n','','q')
 if(($global:prompts -join '|') -ne $dryPrompts){throw 'Real and simulated prompts differ'}
 foreach($screen in $trial,$review){
  $details=($screen -split 'Review local data')[-1]
- if($details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'Clears local history. Keeps project names, settings and tables'){throw 'Missing reset details'}
+ if($details -notmatch 'MCP settings' -or $details -notmatch 'Pasted images' -or $details -notmatch 'Space you can free.*Up to' -or $details -notmatch 'Clears local history. Keeps project names, settings and tables'){throw 'Missing reset details'}
  if(!$details.Contains('Move projects out of Documents\Codex') -or !$details.Contains('Files in work and outputs may be deleted.')){throw 'Check the project warning before reset'}
  if($details -notmatch 'Keeping return-stats - No Git worktree found' -or $details -notmatch 'No removable worktrees' -or $details -match 'Default removes clean'){throw 'Empty worktree screen must be compact'}
  if($details -match '\[-\] Clear|\[\+\] Keep|Little space freed|Backup saved in|delete this folder'){throw 'Unexpected reset message'}
