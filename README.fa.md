@@ -1,30 +1,23 @@
 <h1 align="center">Codex Cleaner</h1>
 
-<p align="center" dir="rtl">
-  ببینید کدکس چقدر از فضای دیسک را گرفته و با ریست محلی چه فایل‌هایی حذف می‌شوند.
-</p>
+<p align="center" dir="rtl">فضای مصرفی کدکس را ببینید و پیش از ریست، فایل‌های قابل حذف را بررسی کنید.</p>
 
-<p align="center" dir="rtl">
-  <a href="README.md">English</a> ·
-  <a href="docs/usage.fa.md">راهنمای کامل</a> ·
-  <a href="docs/usage.fa.md#مک-و-لینوکس">مک و لینوکس</a>
-</p>
+<p align="center" dir="rtl"><a href="README.md">English</a> &nbsp;·&nbsp; <a href="docs/usage.fa.md">راهنما</a> &nbsp;·&nbsp; <a href="docs/usage.fa.md#پاکسازی-معمولی">پاک‌سازی کش</a> &nbsp;·&nbsp; <a href="docs/usage.fa.md#بکاپ-و-بازیابی">بکاپ و بازیابی</a> &nbsp;·&nbsp; <a href="docs/usage.fa.md#مرور-گفتگوها">چت‌ها</a></p>
 
-## شروع سریع در ویندوز
+<h2 dir="rtl"><img src="docs/icons/windows11.svg" width="30" height="30" alt=""> ویندوز</h2>
 
-ابتدا [اسکریپت PowerShell](codex-cleaner.ps1) را بررسی کنید. سپس با دستور زیر آخرین نسخهٔ شاخهٔ `main` را در PowerShell نسخهٔ ۵.۱ یا ۷ اجرا کنید.
+<p dir="rtl"><a href="codex-cleaner.ps1">PowerShell 5.1 یا 7</a> · برای پیش‌نمایش، گزینهٔ <bdi>1 · Dry run</bdi> را انتخاب کنید.</p>
 
 ```powershell
-$baseUrl = 'https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main'
+$base = 'https://raw.githubusercontent.com'
+$baseUrl = "$base/ohmydevops/codex-cleaner/main"
 $script = curl.exe -fsSL "$baseUrl/codex-cleaner.ps1" | Out-String
 if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 ```
 
-برای پیش‌نمایش، گزینهٔ **۱ (Dry run)** را انتخاب کنید. کدکس می‌تواند باز بماند و هیچ فایلی تغییر نمی‌کند.
+<h2 dir="rtl"><img src="docs/icons/apple.svg" width="30" height="30" alt=""> <img src="docs/icons/linux.svg" width="30" height="30" alt=""> مک و لینوکس</h2>
 
-## شروع سریع در مک و لینوکس
-
-ابتدا [اسکریپت Bash](codex-cleaner.sh) را بررسی کنید. برای اجرای آخرین نسخهٔ شاخهٔ `main`، دستور زیر را در ترمینال بزنید. به Bash نسخهٔ ۳.۲ یا بالاتر و Python 3 با ماژول `sqlite3` نیاز دارید.
+<p dir="rtl"><a href="codex-cleaner.sh"><bdi>Bash 3.2+</bdi></a> و پایتون ۳ با <code>sqlite3</code> · منو با پیش‌نمایش باز می‌شود. برای خروج <b>Q</b> را بزنید.</p>
 
 ```bash
 base=https://raw.githubusercontent.com
@@ -34,19 +27,16 @@ script=$(curl -fsSL "$url") &&
   bash -c "$script" codex-cleaner
 ```
 
-منو با پیش‌نمایش باز می‌شود و هیچ فایلی تغییر نمی‌کند. برای خروج **Q** را بزنید. اگر قبلاً مخزن را کلون کرده‌اید، در پوشهٔ آن `bash codex-cleaner.sh` را اجرا کنید.
+<p dir="rtl">اگر مخزن را کلون کرده‌اید، در پوشهٔ آن <code dir="ltr">bash codex-cleaner.sh</code> را اجرا کنید.</p>
 
-**ریست کامل چت‌های محلی و فایل‌های پروژه را حذف می‌کند.**
+> [!WARNING]
+> **ریست کامل چت‌های محلی را حذف می‌کند و ممکن است فایل‌های پروژه را هم پاک کند.** ابتدا فایل‌های مهم را از پوشه‌های چت در `Documents/Codex` بیرون ببرید.
 
 <details>
-<summary>پیش از ریست از چه چیزهایی بکاپ بگیرم؟</summary>
+<summary>از چه فایل‌هایی جداگانه بکاپ بگیرم؟</summary>
 
-در ویندوز، حذف ورک‌تری‌های تمیز و پوش‌شده پیش‌فرض است. برای نگه داشتن آن‌ها **K** بزنید. ورک‌تری‌ها و فایل‌های ignore شدهٔ آن‌ها بکاپ ندارند.
-
-پیش از **[ریست کامل](docs/usage.fa.md#ریست-کامل)**، پروژه‌های مهم را از پوشه‌های `work` و `outputs` زیر `Documents\Codex` بیرون ببرید. ریست، چت‌های محلی و فایل‌های این پوشه‌ها را حذف می‌کند. فایل ورود `auth.json` هم بدون بکاپ حذف می‌شود.
+ریست فایل‌های `work` و `outputs` پوشه‌های چت را پاک می‌کند و `auth.json` را بدون بکاپ حذف می‌کند. در ویندوز برای حفظ ورک‌تری‌های تمیز و پوش‌شده **K** بزنید. از ورک‌تری‌های حذف‌شده و فایل‌های نادیده‌گرفته‌شدهٔ آن‌ها بکاپی تهیه نمی‌شود. [جزئیات ریست](docs/usage.fa.md#ریست-کامل)
 
 </details>
 
-![منوی ویندوز با نمایش حجم هر پوشه و برآورد فضای قابل آزادسازی](docs/preview.svg)
-
-[پاکسازی کش و لاگ‌ها](docs/usage.fa.md#پاکسازی-معمولی) · [بکاپ و بازیابی](docs/usage.fa.md#بکاپ-و-بازیابی) · [چت‌های من](docs/usage.fa.md#مرور-گفتگوها)
+![پیش‌نمایش فضای مصرفی در ویندوز](docs/preview.svg)

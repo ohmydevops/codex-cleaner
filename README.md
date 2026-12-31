@@ -1,30 +1,23 @@
 <h1 align="center">Codex Cleaner</h1>
 
-<p align="center">
-  See where Codex uses disk space and preview what a local reset would remove.
-</p>
+<p align="center">Check disk usage and preview a reset before deleting local Codex data.</p>
 
-<p align="center">
-  <a href="README.fa.md">فارسی</a> ·
-  <a href="docs/usage.md">User guide</a> ·
-  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux</a>
-</p>
+<p align="center"><a href="README.fa.md">فارسی</a> &nbsp;·&nbsp; <a href="docs/usage.md">Guide</a> &nbsp;·&nbsp; <a href="docs/usage.md#routine-cleanup">Clear cache</a> &nbsp;·&nbsp; <a href="docs/usage.md#backup-and-restore">Backup &amp; restore</a> &nbsp;·&nbsp; <a href="docs/usage.md#my-chats">Chats</a></p>
 
-## Quick start on Windows
+<h2><img src="docs/icons/windows11.svg" width="30" height="30" alt=""> Windows</h2>
 
-Review the [PowerShell script](codex-cleaner.ps1), then run the latest version from `main` in PowerShell 5.1 or 7.
+[PowerShell 5.1 or 7](codex-cleaner.ps1) · Choose **1 · Dry run** for a preview.
 
 ```powershell
-$baseUrl = 'https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main'
+$base = 'https://raw.githubusercontent.com'
+$baseUrl = "$base/ohmydevops/codex-cleaner/main"
 $script = curl.exe -fsSL "$baseUrl/codex-cleaner.ps1" | Out-String
 if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 ```
 
-Choose **1 · Dry run** to preview the reset. You can leave Codex open. No files change.
+<h2><img src="docs/icons/apple.svg" width="30" height="30" alt=""> <img src="docs/icons/linux.svg" width="30" height="30" alt=""> macOS &amp; Linux</h2>
 
-## Quick start on macOS and Linux
-
-Review the [Bash script](codex-cleaner.sh), then run the latest version from `main` in your terminal. You need Bash 3.2 or later and Python 3 with `sqlite3`.
+[Bash 3.2+](codex-cleaner.sh) and Python 3 with `sqlite3` · Opens in preview mode. Press **Q** to quit.
 
 ```bash
 base=https://raw.githubusercontent.com
@@ -34,19 +27,16 @@ script=$(curl -fsSL "$url") &&
   bash -c "$script" codex-cleaner
 ```
 
-The menu opens with a read-only preview. Press **Q** to quit. If you already cloned the repository, run `bash codex-cleaner.sh` from its directory.
+Already cloned? Run `bash codex-cleaner.sh` in the repository.
 
-**Full reset deletes local chats and can remove project files.**
+> [!WARNING]
+> **Full reset deletes local chats and can remove project files.** Move important files out of `Documents/Codex` chat folders first.
 
 <details>
-<summary>What should I back up before a reset?</summary>
+<summary>What needs a separate backup?</summary>
 
-On Windows, reset offers to remove clean, pushed worktrees by default. Choose **K** to keep them. Worktrees and their ignored files have no backup.
-
-Before a **[full reset](docs/usage.md#full-reset)**, move important projects out of `work` and `outputs` under `Documents\Codex`. A reset removes local chats and files in those folders. It deletes `auth.json` without a backup.
+Reset clears `work` and `outputs` in chat folders and deletes `auth.json` without a backup. On Windows, press **K** to keep clean, pushed worktrees. Removed worktrees and ignored files have no backup. [Reset details](docs/usage.md#full-reset)
 
 </details>
 
-![Windows menu showing disk usage by folder and estimated space savings](docs/preview.svg)
-
-[Clean up old cache and logs](docs/usage.md#routine-cleanup) · [Back up and restore](docs/usage.md#backup-and-restore) · [Browse chats](docs/usage.md#my-chats)
+![Windows disk usage preview](docs/preview.svg)
