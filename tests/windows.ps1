@@ -367,6 +367,10 @@ $output="$root\Documents\Codex\2025-08-14\new-chat\outputs\final.pdf"
 $repo="$root\Documents\Codex\2025-08-14\new-chat\work\repo"
 $other="$root\Documents\Codex\my-project\app.js"
 foreach($p in $cfg,$db,$personal,$other,$work,$output,"$repo\.git\HEAD","$repo\file"){$null=New-Item -Path $p -Force -ItemType File -Value 'saved'}
+$modules="$root\Documents\Codex\2025-08-14\new-chat\work\node_modules\sample"
+$null=[IO.Directory]::CreateDirectory($modules)
+foreach($i in 1..120){[IO.File]::WriteAllText("$modules\$i.js","module $i")}
+[IO.File]::WriteAllText("$modules\auth.json",'protected-nested')
 $nested=Join-Path (Split-Path $output) 'Credentials.json'
 $keptExtras+='memories_1.sqlite'
 [IO.File]::WriteAllText("$env:CODEX_HOME\memories_1.sqlite",'protected-extra')
@@ -384,6 +388,8 @@ Start-Sleep -Seconds 1
 $global:answer='RESET'
 $completed=& $tool reset -Plain 6>&1 | Out-String
 foreach($path in $dual){if(Test-Path -LiteralPath $path){throw 'Dual-ID rollout not reset'}}
+if([IO.Directory]::GetFiles($modules,'*.js').Length -or [IO.File]::ReadAllText("$modules\auth.json") -ne 'protected-nested'){throw 'Incorrect dependency cleanup'}
+if(([regex]::Matches($completed,'\[Removed \d+/')).Count -gt 5){throw 'Excessive progress output'}
 function Assert-KeptExtras {
  foreach($rel in $keptExtras){
   if([IO.File]::ReadAllText((Join-Path $env:CODEX_HOME $rel)) -cne 'protected-extra'){throw "Reset changed $rel"}
@@ -432,6 +438,7 @@ $digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().Comput
 $global:answer='RESTORE'
 $restore=& $tool restore -Plain 6>&1 | Out-String
 foreach($path in $dual){if([IO.File]::ReadAllText($path) -cne 'opaque-rollout'){throw 'Dual-ID rollout not restored'}}
+foreach($i in 1..120){if([IO.File]::ReadAllText("$modules\$i.js") -ne "module $i"){throw 'Dependency restore failed'}}
 if($restore -notmatch 'will overwrite .* without a backup' -or $restore -match 'Back up every file'){throw 'Missing overwrite warning'}
 Assert-LoginFiles
 if([IO.File]::ReadAllText($auth) -ne 'new-login'){throw 'Restore replaced the login file'}

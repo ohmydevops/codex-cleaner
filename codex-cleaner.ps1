@@ -546,7 +546,7 @@ $taskPattern='^automations\\[^\\]+\\automation\.toml$'
 # Only a confirmed full reset may remove the primary login file. Never back it up or restore it.
 $loginPath=Join-Path $base 'auth.json'
 $protectedFilePattern='^(cap_sid|installation_id|\.?(auth|credentials|oauth|tokens?|access_token|refresh_token|id_token|api_key)(\..+)?)$'
-function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null,[ref]$KeepExtra){
+function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null,[ref]$KeepExtra,[switch]$Existing){
  if($null -ne $KeepExtra){$KeepExtra.Value=$false}
  $leaf=[IO.Path]::GetFileName($Path)
  if($leaf -eq 'config.toml'){return $false}
@@ -555,9 +555,20 @@ function Test-Target([string]$Path,[bool]$Full,[hashtable]$ScanDirs=$null,[ref]$
  # Only the read-only planning pass shares parent checks between siblings.
  # Backup, removal and restore always walk the live path again.
  $parent=$dir=[IO.Path]::GetDirectoryName($Path)
- while($dir -and $dir -ne $env:USERPROFILE){
-  if($null -ne $ScanDirs -and $ScanDirs.ContainsKey($dir)){break}
-  if([IO.Directory]::Exists($dir) -and (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -or [IO.Directory]::Exists($dir+'\.git') -or [IO.File]::Exists($dir+'\.git') -or ([IO.File]::Exists($dir+'\HEAD') -and [IO.Directory]::Exists($dir+'\objects') -and [IO.Directory]::Exists($dir+'\refs')))){return $false}
+ # For existing files combine Test-Physical and the repository walk.
+ # Check reparse points all the way to the drive root, even above USERPROFILE.
+ if($Existing -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)){return $false}
+ $checkRepo=$true
+ while($dir){
+  if($dir -eq $env:USERPROFILE){
+   if(!$Existing){break}
+   $checkRepo=$false
+  }
+  if(!$Existing -and $null -ne $ScanDirs -and $ScanDirs.ContainsKey($dir)){break}
+  if($Existing -or [IO.Directory]::Exists($dir)){
+   if([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint){return $false}
+   if($checkRepo -and ([IO.Directory]::Exists($dir+'\.git') -or [IO.File]::Exists($dir+'\.git') -or ([IO.File]::Exists($dir+'\HEAD') -and [IO.Directory]::Exists($dir+'\objects') -and [IO.Directory]::Exists($dir+'\refs')))){return $false}
+  }
   $dir=[IO.Path]::GetDirectoryName($dir)
  }
  if($null -ne $ScanDirs){$ScanDirs[$parent]=$true}
@@ -1145,6 +1156,8 @@ function Assert-Profile([string]$Snapshot='-', [string]$Action='check',[bool]$Fu
 }
 function Show-Step($Label,$Index,$Total,$Path){
  $preview=$Mode -eq 'simulate'
+ # Keep explicit previews detailed. Limit real batch output even when piped.
+ if(!$preview -and $Label -in 'Backup','Removed' -and $Total -gt 100 -and $Index -ne 1 -and $Index -ne $Total -and ($Index % 100) -ne 0){return}
  if($preview){$Label="DRY RUN | $Label"}
  if(($Interactive -or $preview) -and ![Console]::IsOutputRedirected){
   if(!$preview -and $Index -gt 1 -and $Index -lt $Total -and $progressTimer.ElapsedMilliseconds -lt 80){return}
@@ -1182,7 +1195,7 @@ function Assert-Plan {
  if($state.Incomplete -or $state.Unsafe){throw (Get-ScanReport 'Incomplete scan. No changes allowed.')}
  foreach($item in $plan){
   $f=[IO.FileInfo]::new($item.FullName)
-  if(!(Test-Physical $f.FullName) -or !(Test-Target $f.FullName $reset) -or !$f.Exists -or $f.Length -ne $item.Length -or $f.LastWriteTimeUtc -ne $item.LastWriteTimeUtc -or $f.CreationTimeUtc -ne $item.CreationTimeUtc){throw "File changed or unsafe. $f"}
+  if(!(Test-Target $f.FullName $reset -Existing) -or !$f.Exists -or $f.Length -ne $item.Length -or $f.LastWriteTimeUtc -ne $item.LastWriteTimeUtc -or $f.CreationTimeUtc -ne $item.CreationTimeUtc){throw "File changed or unsafe. $f"}
  }
 }
 function Get-Digest([string]$Path){
@@ -1234,8 +1247,8 @@ function Save-Snapshot($Items,[bool]$Full,[long]$ExtraBytes=0,[long]$ExtraCount=
  Write-Host "  Copying and checking sizes of $($Items.Count) files..."
  foreach($f in $Items){
   $p=$f.FullName
-  if($f.Name -match $protectedFilePattern -or !(Test-Physical $p) -or !(Test-Target $p $Full)){throw "Unsafe backup path: $p"}
-  $out=Join-Path $dest ("$($records.Count).bin")
+  if($f.Name -match $protectedFilePattern -or !(Test-Target $p $Full -Existing)){throw "Unsafe backup path: $p"}
+  $out=[IO.Path]::Combine($dest,"$($records.Count).bin")
   [IO.File]::Copy($p,$out,$false)
   $size=[IO.FileInfo]::new($out).Length
   if($size -ne $f.Length -or (Get-FileStamp $p) -ne "$($f.Length)/$($f.LastWriteTimeUtc.Ticks)/$($f.CreationTimeUtc.Ticks)"){throw 'Source changed during backup.'}
@@ -2707,7 +2720,6 @@ $removed=0;$bytes=0L
 foreach($f in $plan){
  try{
   if($reset -and ($stateTargets.ContainsKey($f.FullName) -or ($f.FullName.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase) -and $f.Name -match '\.(sqlite|db)($|-)'))){continue}
-  if(!(Test-Physical $f.FullName)){continue}
   $now=[IO.FileInfo]::new($f.FullName)
   if(!$now.Exists -or $now.LastWriteTimeUtc -ne $f.LastWriteTimeUtc -or $now.CreationTimeUtc -ne $f.CreationTimeUtc -or $now.Length -ne $f.Length){continue}
   if(!$reset -and $f.Name -match '^[0-9a-f]{16}_[01]$'){
@@ -2715,7 +2727,7 @@ foreach($f in $plan){
    $peer=if($f.Name.EndsWith('_0')){'1'}else{'0'}
    if([IO.File]::Exists($stem+$peer) -or [IO.File]::Exists($stem+'s')){continue}
   }
-  if(!(Test-Target $f.FullName $reset)){continue}
+  if(!(Test-Target $f.FullName $reset -Existing)){continue}
   [IO.File]::Delete($f.FullName)
   $bytes+=$f.Length;$removed++
   if($reset -and $deleteTasks -and $f.FullName.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase) -and $f.FullName.Substring($databasePrefix.Length) -match $taskPattern){

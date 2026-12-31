@@ -948,34 +948,127 @@ backup_info(){
  printf '  Backup folder / %q\n' "$vault"
  echo '  Uncompressed, unencrypted copies. Keep this folder private.'
 }
+# Keep the same allowlist for both backends. Paths accepted by allowed()
+# cannot contain tabs or newlines. Only a finished stream can seal a backup.
+stream_plan(){
+ local op=$1 i f
+ for ((i=0;i<count;i++));do
+  f=${paths[i]}
+  if [[ $op == backup ]];then
+   [[ $f == "$base/auth.json" ]] && continue
+   protected_file "$f" && return 1
+  elif [[ ${rewrite[i]} == 1 ]];then continue
+  fi
+  if ! allowed "$f" "$reset";then
+   [[ $op == backup ]] && return 1
+   continue
+  fi
+  printf '%s\t%s\n' "${stamps[i]}" "$f" || return 1
+ done
+ printf 'END\n'
+}
+# One interpreter per pass, including large dependency trees. Never recursively
+# remove directories. Recheck live parents because the producer can run ahead.
+batch_files(){
+ stream_plan "$1" | python3 -I - "$1" "$2" "$3" "$reset" "$HOME" 3<&0 <<'PY'
+import os, re, shutil, stat, sys
+op, dest, total, reset, home = sys.argv[1:]
+home = os.fsencode(home)
+backup = op == 'backup'
+done = size = 0
+
+def verify(path, stamp):
+    parent = os.path.dirname(path)
+    check_repo = True
+    while parent != b'/':
+        if not stat.S_ISDIR(os.lstat(parent).st_mode):
+            raise OSError('Linked or missing parent')
+        if parent == home:
+            check_repo = False
+        if check_repo:
+            if (any(os.path.lexists(parent + name) for name in (b'/.git', b'/.hg', b'/.svn'))
+                    or (os.path.isfile(parent+b'/HEAD') and os.path.isdir(parent+b'/objects')
+                        and os.path.isdir(parent+b'/refs'))):
+                raise OSError('Repository detected')
+        parent = os.path.dirname(parent)
+    s = os.lstat(path)
+    current = (s.st_size, s.st_mtime_ns // 10**9, s.st_ino, s.st_dev,
+               s.st_uid, s.st_nlink, s.st_ctime_ns // 10**9)
+    if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid()
+            or s.st_nlink != 1 or current != stamp):
+        raise OSError('Source changed')
+    return s.st_size
+
+with os.fdopen(3, 'rb') as records:
+    if backup:
+        manifest = open(os.path.join(dest, 'pending'), 'ab')
+    for line in records:
+        if line == b'END\n':
+            break
+        fields, path = line[:-1].split(b'\t')
+        stamp = tuple(map(int, fields.split()))
+        try:
+            length = verify(path, stamp)
+            if backup:
+                target = os.path.join(dest, str(done)+'.bin')
+                shutil.copy2(path, target)
+                if os.lstat(target).st_size != verify(path, stamp):
+                    raise OSError('Backup size changed')
+                manifest.write(b'%d\t%s\n' % (length, path))
+            else:
+                if reset == '0' and re.fullmatch(b'[a-f0-9]{16}_[01]', os.path.basename(path)):
+                    peer = b'1' if path.endswith(b'0') else b'0'
+                    if any(os.path.lexists(path[:-1]+x) for x in (peer, b's')):
+                        continue
+                os.unlink(path)
+        except OSError as error:
+            if backup:
+                sys.exit('Backup failed: %s. No files removed.' % error)
+            continue
+        size += length
+        done += 1
+        if done == 1 or done % 500 == 0 or done == int(total):
+            print('  [%s %d/%s]' % ('Backup' if backup else 'Removed', done, total),
+                  file=sys.stderr, flush=True)
+    else:
+        sys.exit('Incomplete file plan.')
+    if backup:
+        manifest.close()
+        if done != int(total):
+            sys.exit('Incomplete backup.')
+    else:
+        print(done, size)
+PY
+}
 snapshot(){
- local paths=("$@")
  local dir i f before copy details total=0 dest=$HOME
- ((${#paths[@]})) || return 0
+ ((${#backup_paths[@]})) || return 0
  physical "$vault" || die 'Invalid backup path.'
- for f in "${paths[@]}";do
-  protected_file "$f" && die 'Cannot back up protected files.'
-  details=$(meta "$f") || die 'Cannot determine backup size.'
-  ((total+=${details%% *}))
+ for ((i=0;i<count;i++));do
+  [[ ${paths[i]} == "$base/auth.json" ]] || ((total+=${stamps[i]%% *}))
  done
  [[ -d $vault ]] && dest=$vault
- check_space "$dest" "$total" "${#paths[@]}"
+ check_space "$dest" "$total" "${#backup_paths[@]}"
  umask 077
  mkdir -p "$vault" && [[ -O $vault ]] && chmod 700 "$vault" || die 'Backup directory unavailable.'
  dir=$(mktemp -d "$vault/$(date +%Y%m%d-%H%M%S)-XXXXXXXX") || die 'Cannot start backup.'
- printf '  Copying and checking sizes of %s files in %s\n' "${#paths[@]}" "$dir"
+ printf '  Copying and checking sizes of %s files in %s\n' "${#backup_paths[@]}" "$dir"
  printf 'v2 %s\n' "$reset" > "$dir/pending" || die 'Cannot write backup.'
- i=0
- for f in "${paths[@]}"; do
-  allowed "$f" "$reset" && [[ -f $f && -O $f ]] || die "Unsafe source: $f"
-  copy="$dir/$i.bin"
-  before=$(meta "$f") || die 'Source unavailable.'
-  cp -p "$f" "$copy" || die 'Copy failed. No files removed.'
-  details=$(meta "$copy") && [[ ${details%% *} == "${before%% *}" && $(meta "$f") == "$before" ]] || die 'Backup size or source changed.'
-  printf '%s\t%s\n' "${details%% *}" "$f" >> "$dir/pending" || die 'Manifest failed.'
-  ((i++))
-  printf '  [Backup %s/%s] %q\n' "$i" "${#paths[@]}" "$f"
- done
+ if command -v python3 >/dev/null;then
+  batch_files backup "$dir" "${#backup_paths[@]}" || die 'Backup incomplete. No files removed.'
+ else
+  i=0
+  for f in "${backup_paths[@]}"; do
+   allowed "$f" "$reset" && [[ -f $f && -O $f ]] || die "Unsafe source: $f"
+   copy="$dir/$i.bin"
+   before=$(meta "$f") || die 'Source unavailable.'
+   cp -p "$f" "$copy" || die 'Copy failed. No files removed.'
+   details=$(meta "$copy") && [[ ${details%% *} == "${before%% *}" && $(meta "$f") == "$before" ]] || die 'Backup size or source changed.'
+   printf '%s\t%s\n' "${details%% *}" "$f" >> "$dir/pending" || die 'Manifest failed.'
+   ((i++))
+   printf '  [Backup %s/%s] %q\n' "$i" "${#backup_paths[@]}" "$f"
+  done
+ fi
  mv "$dir/pending" "$dir/manifest" || die 'Could not commit backup.'
  printf '  Backup saved: %s\n' "$dir"
 }
@@ -1546,7 +1639,7 @@ if [[ $mode == clean || $mode == reset ]]; then
  fi
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
  if ((reset)); then commit_databases; else verify_storage 0; fi
- if ((backup));then snapshot "${backup_paths[@]}";fi
+ if ((backup));then snapshot;fi
 fi
 verify_storage "$reset"
 running && die 'Close Codex first.'
@@ -1560,15 +1653,20 @@ for i in "${!rewrite[@]}";do
 done
 ((updated)) && printf '  Updated %s files to keep scheduled chats.\n' "$updated"
 removed=0; bytes=0
-for ((i=0;i<count;i++)); do
- [[ ${rewrite[i]} == 1 ]] && continue
- p=${paths[i]}
- allowed "$p" "$reset" && [[ -f $p && -O $p ]] || continue
- details=$(meta "$p") || continue
- [[ $details == "${stamps[i]}" ]] || continue
- if ((!reset)) && [[ ${p##*/} =~ ^[a-f0-9]{16}_[01]$ ]] && paired "$p"; then continue; fi
- if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p";fi
-done
+if command -v python3 >/dev/null;then
+ result=$(batch_files remove '' "$((count-updated))") || die 'Removal interrupted. Some files may already have been removed.'
+ read -r removed bytes <<< "$result"
+else
+ for ((i=0;i<count;i++)); do
+  [[ ${rewrite[i]} == 1 ]] && continue
+  p=${paths[i]}
+  allowed "$p" "$reset" && [[ -f $p && -O $p ]] || continue
+  details=$(meta "$p") || continue
+  [[ $details == "${stamps[i]}" ]] || continue
+  if ((!reset)) && [[ ${p##*/} =~ ^[a-f0-9]{16}_[01]$ ]] && paired "$p"; then continue; fi
+  if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p";fi
+ done
+fi
 printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed-updated))"
 ((removed+updated == count)) || exit 2
 exit 0

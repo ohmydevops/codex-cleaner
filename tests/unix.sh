@@ -92,6 +92,11 @@ for mock_platform in "$(uname -s)"; do
  old="$HOME/Documents/Codex/2026-01-02/new-chat"
  mkdir -p "$old/work/repo/.git" "$old/outputs"
  echo output > "$old/outputs/final.pdf"
+ modules="$old/work/node_modules/example package"
+ mkdir -p "$modules"
+ for ((i=1;i<=120;i++)); do echo "module $i" > "$modules/$i.js"; done
+ echo protected-nested > "$modules/auth.json"
+ ln -s "$old/work/repo/app.js" "$modules/link"
  echo work > "$old/work/a"
  echo keep > "$old/work/repo/app.js"
  mkdir -p "$CODEX_HOME/skills/mine" "$HOME/Documents/Codex/my-project"
@@ -104,7 +109,10 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" reset <<< $'q' | grep Cancelled
  [[ -f $task && -f $chat ]]
  sleep 1
- bash "$script" reset <<< $'D\ny\nRESET'
+ result=$(bash "$script" reset <<< $'D\ny\nRESET' 2>&1)
+ [[ $(grep -c '\[Removed ' <<< "$result") -le 3 ]]
+ [[ -L $modules/link && $(cat "$modules/auth.json") == protected-nested ]]
+ for ((i=1;i<=120;i++)); do [[ ! -e $modules/$i.js ]]; done
  [[ ! -e $auth ]]
  check_login_files
  if grep -Eq 'auth\.json|auth\.lock|cap_sid|installation_id' "$HOME"/.codex-cleaner-backups/*/manifest || grep -Eq 'test-login|protected-' "$HOME"/.codex-cleaner-backups/*/*.bin;then exit 15;fi
@@ -118,6 +126,7 @@ for mock_platform in "$(uname -s)"; do
  [[ $(cat "$auth") == new-login ]]
  check_login_files
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
+ for ((i=1;i<=120;i++)); do [[ $(cat "$modules/$i.js") == "module $i" ]]; done
  [[ -f $task ]]
  echo '{"id":"11111111-2222-3333-4444-555555555555","thread_name":"My chat"}' > "$CODEX_HOME/session_index.jsonl"
  echo '{"id":"other","thread_name":"Other"}' >> "$CODEX_HOME/session_index.jsonl"
