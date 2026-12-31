@@ -32,6 +32,18 @@ for mock_platform in "$(uname -s)"; do
  bash "$script" list --no-web --no-logs --plain | grep 'a1b2c3d4a1b2c3d4_0'
  bash "$script" scan --no-web --no-logs --no-code | grep 'eligible    0 files'
  bash "$script" dry-run | grep 'Preview complete. No files changed'
+ # Compare file sets independently of directory enumeration order.
+ fallback=$(sed '/^scan_files(){/,/^}/s/if ! command -v python3 .*; then/if true; then/' "$script")
+ ln -s "$a" "$cache/eeeeeeeeeeeeeeee_0"
+ ln "$a" "$cache/ffffffffffffffff_0"
+ printf 'data' > "$cache/"$'odd\nname_0'
+ fast=$(bash "$script" dry-run --plain | sed -n 's/^.*] Remove //p' | sort)
+ slow=$(bash -c "$fallback" cleaner dry-run --plain | sed -n 's/^.*] Remove //p' | sort)
+ [[ -n $fast && $fast == "$slow" && $fast != *a1b2c3d4a1b2c3d4_0* && $fast != *eeeeeeeeeeeeeeee_0* ]]
+ rm "$cache/eeeeeeeeeeeeeeee_0" "$cache/ffffffffffffffff_0" "$cache/"$'odd\nname_0'
+ # An interrupted scanner must not report a complete preview.
+ partial=$(bash -c "python3(){ return 1; }; $(cat "$script")" cleaner dry-run --plain)
+ [[ $partial == *'Partial estimate. Could not read all of'* ]]
  CODEX_SQLITE_HOME="$HOME/custom" bash "$script" dry-run | grep 'Partial estimate'
  bash "$script" check --interactive | grep 'in scanned folders'
  bash "$script" paths | grep -F 'codex-clipboard-<UUID>.png'

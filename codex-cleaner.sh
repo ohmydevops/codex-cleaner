@@ -509,6 +509,64 @@ meta(){
  if [[ $os == Darwin ]]; then stat -f '%z %m %i %d %u %l %c' "$1"
  else stat -c '%s %Y %i %d %u %h %Z' -- "$1"; fi
 }
+# Stream NUL-delimited path/metadata pairs. An empty stamp uses the original
+# per-file stat. Only a complete traversal emits the final SCAN_OK record.
+scan_files(){
+ local root=$1 kind=$2 p pattern
+ if ! command -v python3 >/dev/null; then
+  case $kind in
+   reset) find "$root" -xdev -name .git -prune -o -type f -print0;;
+   *) case $kind in
+       cache) pattern='*_[01]';;
+       logs) pattern='codex-desktop-*.log';;
+       top) pattern='*.jsonl';;
+      esac
+      find "$root" -type f -name "$pattern" -print0;;
+  esac | while IFS= read -r -d '' p; do printf '%s\0\0' "$p"; done
+ else
+  python3 -I - "$root" "$kind" <<'PY'
+import os, stat, sys
+
+root, kind = sys.argv[1:]
+device = os.lstat(root).st_dev
+out = sys.stdout.buffer
+pending = [root]
+complete = True
+while pending:
+    directory = pending.pop()
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = entry.name
+                if kind == "reset" and name == ".git":
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if kind != "reset" or entry.stat(follow_symlinks=False).st_dev == device:
+                            pending.append(entry.path)
+                        continue
+                    if kind == "cache" and not name.endswith(("_0", "_1")):
+                        continue
+                    if kind == "logs" and not (name.startswith("codex-desktop-") and name.endswith(".log")):
+                        continue
+                    if kind == "top" and not name.endswith(".jsonl"):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                except OSError as error:
+                    print(error, file=sys.stderr)
+                    complete = False
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    fields = (info.st_size, info.st_mtime_ns // 10**9, info.st_ino,
+                              info.st_dev, info.st_uid, info.st_nlink, info.st_ctime_ns // 10**9)
+                    out.write(os.fsencode(entry.path) + b"\0" + " ".join(map(str, fields)).encode() + b"\0")
+    except OSError as error:
+        print(error, file=sys.stderr)
+        complete = False
+sys.exit(0 if complete else 1)
+PY
+ fi && printf 'SCAN_OK\0\0'
+}
 vault="$HOME/.codex-cleaner-backups"
 chats="$HOME/Documents/Codex"
 groups=(sessions archived_sessions automations cache sqlite dictation-history)
@@ -979,10 +1037,10 @@ if ((reset)); then
  has_auth=0
  [[ -t 1 && $plain == 0 ]] && printf '  Scanning local files...'
  reset_file(){
-  local path=$1 details bytes mt ino dev uid links ct
+  local path=$1 details=${2:-} bytes mt ino dev uid links ct
   [[ -f $path && ! -L $path && -O $path ]] || return
   allowed "$path" 1 || return
-  if ! details=$(meta "$path");then
+  if [[ -z $details ]] && ! details=$(meta "$path");then
    [[ $mode == dry-run ]] || die "Could not read $path"
    printf '  Skipped unreadable file: %q\n' "$path";return
   fi
@@ -1022,11 +1080,11 @@ if ((reset)); then
   [[ $root == /* ]] || root="$base/$root"
   [[ -d $root ]] && physical "$root" || continue
   scanned=0
-  while IFS= read -r -d '' p; do
+  while IFS= read -r -d '' p && IFS= read -r -d '' stamp; do
    if [[ $p == SCAN_OK ]];then scanned=1;break;fi
    if [[ $root == "$base/sessions" || $root == "$base/archived_sessions" ]] && [[ $mode == reset ]] && ! allowed "$p" 1;then die 'Unrecognized session file.';fi
-   reset_file "$p"
-  done < <(find "$root" -xdev -name .git -prune -o -type f -print0 && printf 'SCAN_OK\0')
+   reset_file "$p" "$stamp"
+  done < <(scan_files "$root" reset)
   if ((!scanned));then
    [[ $mode == dry-run ]] || die "Incomplete scan: $root"
    printf '  Partial estimate. Could not read all of %q\n' "$root"
@@ -1104,9 +1162,9 @@ paired(){
  [[ -e ${1%?}$other || -e ${1%?}s || -L ${1%?}$other || -L ${1%?}s ]]
 }
 candidate(){
- local path=$1 details bytes mt ino dev uid links ct
+ local path=$1 details=${2:-} bytes mt ino dev uid links ct
  [[ -f $path && ! -L $path && -O $path ]] || return
- details=$(meta "$path") || return
+ [[ -n $details ]] || details=$(meta "$path") || return
  read -r bytes mt ino dev uid links ct <<< "$details"
  if [[ ${labels[idx]} == 'Pasted images' ]]; then
   totals[idx]=$((totals[idx]+bytes))
@@ -1144,21 +1202,27 @@ row 'Browser cache'; webrow=$idx
 row 'Code cache'; coderow=$idx
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 if [[ -d $web ]] && physical "$web"; then
- while IFS= read -r -d '' p; do
+ scanned=0
+ while IFS= read -r -d '' p && IFS= read -r -d '' stamp; do
+  if [[ $p == SCAN_OK ]]; then scanned=1; break; fi
   rel=${p#"$web"/}
   idx=$webrow; [[ $rel == *"Code Cache/"* ]] && idx=$coderow
-  [[ $rel =~ $cache_re ]] && candidate "$p"
- done < <(find "$web" -type f -name '*_[01]' -print0)
+  [[ $rel =~ $cache_re ]] && candidate "$p" "$stamp"
+ done < <(scan_files "$web" cache)
+ ((scanned)) || ((skipped++))
 fi
 idx=$coderow
 totals[otherrow]=$((totals[otherrow]-totals[webrow]-totals[coderow]))
 ((totals[otherrow]>=0)) || totals[otherrow]=0
 row 'Desktop logs'; logrow=$idx; measure "$logs"
 if [[ -d $logs ]] && physical "$logs"; then
- while IFS= read -r -d '' p; do
+ scanned=0
+ while IFS= read -r -d '' p && IFS= read -r -d '' stamp; do
+  if [[ $p == SCAN_OK ]]; then scanned=1; break; fi
   rel=${p#"$logs"/}
-  [[ $rel =~ ^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+\.log$ ]] && candidate "$p"
- done < <(find "$logs" -type f -name 'codex-desktop-*.log' -print0)
+  [[ $rel =~ ^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+\.log$ ]] && candidate "$p" "$stamp"
+ done < <(scan_files "$logs" logs)
+ ((scanned)) || ((skipped++))
 fi
 row 'Pasted images'
 if [[ $tmp == /* && -d $tmp ]] && physical "$tmp"; then
@@ -1199,10 +1263,11 @@ if ((top)); then
  printf '%s  Largest chat files  /  read only%s\n' "$a" "$z"
  for root in "$base/sessions" "$base/archived_sessions"; do
   [[ -d $root ]] && physical "$root" || continue
-  while IFS= read -r -d '' p; do
-   details=$(meta "$p") || continue
+  while IFS= read -r -d '' p && IFS= read -r -d '' stamp; do
+   [[ $p != SCAN_OK ]] || break
+   details=$stamp; [[ -n $details ]] || details=$(meta "$p") || continue
    printf '%s %q\n' "${details%% *}" "$p"
-  done < <(find "$root" -type f -name '*.jsonl' -print0)
+  done < <(scan_files "$root" top)
  done | sort -rn | head -5 | while read -r n path; do printf '  %10s  %s\n' "$(size "$n")" "$path"; done
 fi
 if [[ $mode == scan ]]; then exit 0; fi
