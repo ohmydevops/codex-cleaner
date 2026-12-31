@@ -25,7 +25,7 @@ cat <<'EOF'
   auto    Cache and desktop logs only, requires 30+ days
   paths        Show storage locations
   dry-run      Simulate local reset, no writes
-  check        Show compatibility requirements
+  check        Diagnose storage on private copies of local databases
   reset        Reset local state, keeping config.toml
   restore      Verify a backup and restore its original paths
   --no-web     Skip browser cache
@@ -443,7 +443,7 @@ running(){
  local procs
  procs=$(ps -A -o comm=) || return 0
  [[ -n $procs ]] || return 0
- grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server?|codex helper.*)$' <<< "$procs"
+ grep -Eiq '(^|/)(codex|codex-desktop|codex-app|codex-app-server?|codex helper.*|codex [(]aperitif[^)]*[)])$' <<< "$procs"
  [[ $? != 1 ]]
 }
 if [[ $mode == menu ]]; then
@@ -525,8 +525,12 @@ scan_files(){
   esac | while IFS= read -r -d '' p; do printf '%s\0\0' "$p"; done
  else
   python3 -I - "$root" "$kind" <<'PY'
-import os, stat, sys
+import os, signal, stat, sys
 
+# The reader can disappear on Ctrl+C. Exit immediately instead of treating
+# each failed write as a filesystem error and retrying in the next directory.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 root, kind = sys.argv[1:]
 device = os.lstat(root).st_dev
 out = sys.stdout.buffer
@@ -640,7 +644,13 @@ verify_storage(){
  for p in "$web" "$logs";do
   physical "$p" && [[ ! -e $p || ( -d $p && -O $p ) ]] || die "Unsafe storage path: $p"
  done
- running && die 'Preview is available. Close Codex or check process access before changes.'
+ local audit=0 busy=0
+ if [[ $mode == check && $interactive == 0 ]]; then audit=1; fi
+ if running; then
+  ((audit)) || die 'Preview is available. Close Codex or check process access before changes.'
+  busy=1
+  echo '  Codex may be open. Read-only diagnosis only. Changes blocked.' >&2
+ fi
  ((scope)) || return 0
  ! custom_state && physical "$base" && [[ -d $base && -O $base ]] || die 'Cannot verify default Codex home.'
  physical "$chats" && physical "$base/automations" && physical "$base/sqlite" && physical "$base/config.toml" || die 'Linked chat, config or database directory.'
@@ -649,50 +659,128 @@ verify_storage(){
   if [[ -e $p || -L $p ]];then needs_db=1;fi
  done
  if [[ -n $src ]] && grep -Eq '[.](sqlite|db)$' "$src/manifest";then needs_db=1;fi
- ((needs_db)) || return 0
+ if ((!needs_db)); then return "$busy"; fi
  command -v python3 >/dev/null || die 'Cannot verify databases without Python 3 and sqlite3.'
- python3 -I - "$base" "$src" <<'PY' || die 'Database verification failed.'
-import hashlib, json, os, sqlite3, sys
+ python3 -I - "$base" "$src" "$audit" <<'PY' || die 'Storage not ready for changes.'
+import hashlib, json, os, shutil, sqlite3, stat, sys, tempfile
 from pathlib import Path
 base, source = Path(sys.argv[1]), sys.argv[2]
+# user_version and exact schema fingerprints. Keep older layouts alongside macOS variants.
 profile = {
  '.codex-global-state.sqlite':[1,'6fc4902af8bbfded4face7659bff9e4e189d3ae8c0fa5ae608d5c12383cf7365'],
- 'goals_1.sqlite':[0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6'],
- 'logs_2.sqlite':[0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50'],
- 'memories_1.sqlite':[0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583'],
- 'queue_1.sqlite':[0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947'],
- 'state_5.sqlite':[0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f'],
- 'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c'],
+ 'goals_1.sqlite':[0,'758b9c2afe51277993c8637035f4c1e016084d0b674eac3a94bdb231a56619a6',
+    'ca710dd6660a784fdbdff946cd82a8d527b82494555c78aa7aa66471b7c3430e'],
+ 'logs_2.sqlite':[0,'b14713a82a9bd823d76ddc8d954a25243cf440cf729e6e02318babaaeaccec50',
+    'e65670d09f5fafea13796169267347d128ce1f52c6a8c84929074adc7e850757'],
+ 'memories_1.sqlite':[0,'06dfc540f9afe74e7e9f7d465d96856e4c2c6f06f44cef390b1275a3aa114583',
+    'cd3af4003175b68dadfc027d2c3d50e25b868d9936b1fb204bc3501d1ad4f484'],
+ 'queue_1.sqlite':[0,'ea94752cdafcba36bde567df1efe92049576ce073e74d5f71bf052ead0659947',
+    '9b81d32189f3e18c08eeddb0b1498ad49cd4fd7fc36d7c3d1f81279a78246660'],
+ 'state_5.sqlite':[0,'7764f4a982fdbb5979d2b64a3962b8258093d9ef11114f1b552a6a3fb815d04f',
+    '4100fc59647e8b722f5806e0e54450eb313daa91012885c69c02bd397fd092ba'],
+ 'thread_history_1.sqlite':[0,'dc42d74ac9c21dd9570d14683aad761967113bc18eccb771a604ee811a4dbd9c',
+    'a916c56daa0f7282e20a10a77d7ee026b79d2b39b5e595a18e095e8ebe77375e'],
  'turn_metadata_1.sqlite':[4096,'8cf027890472354f9b9b95f08a5931be8c9cc936bb769b4a1b6a8bbb2bdfac72'],
  'sqlite/codex-dev.db':[34,'2e9f1605e1c3b05bcd9889117ec1d7cdc2e83044ae25f0a4b3e145e091de26c2'],
- 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814','9fbd0885fce7017cf84d3c2fad3034105a2fefab1263dd8cf1be8590e2997270']
+ 'sqlite/codex.db':[34,'e98f793a14f2022ae5e7ab1aa3cdb88ec9d936fc56bdb04018485e375de47814','9fbd0885fce7017cf84d3c2fad3034105a2fefab1263dd8cf1be8590e2997270',
+    '819cd14eae59f217cb5383d3b24b39ba3ae7d4d1dceb6769c03d663f02b03fbf']
 }
-def inspect(file, name):
-    if name not in profile or file.is_symlink() or not file.is_file() or file.stat().st_nlink != 1 or file.stat().st_uid != os.getuid():
-        sys.exit("Unknown database, link or SQLite sidecar: " + name)
-    db = sqlite3.connect(file.as_uri() + '?mode=ro&immutable=1', uri=True)
+audit = sys.argv[3] == "1"
+def stamp(file):
+    info = file.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        raise ValueError("Unsafe database or sidecar")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+def inspect(file, name, snapshot=False):
+    stamp(file)
+    if name not in profile:
+        raise ValueError("Unknown database")
+    # Only private copies may rebuild a WAL index. Originals stay immutable.
+    flags = '?mode=rw' if snapshot else '?mode=ro&immutable=1'
+    db = sqlite3.connect(file.as_uri() + flags, uri=True)
     try:
         db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
         rows = [dict(r) for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")]
         digest = hashlib.sha256(json.dumps(rows,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
         expected = profile[name]
-        if db.execute("PRAGMA user_version").fetchone()[0] != expected[0] or digest not in expected[1:] or db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            sys.exit("Unexpected or damaged database: " + name)
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("SQLite quick_check failed")
+        if db.execute("PRAGMA user_version").fetchone()[0] != expected[0] or digest not in expected[1:]:
+            raise ValueError("Unsupported schema (SQLite quick_check passed)")
+        if audit:
+            print("  Verified:", name, flush=True)
     finally:
         db.close()
-for f in base.iterdir():
-    if ('.sqlite' in f.name or '.db' in f.name) and f.name != '.sqlite-maintenance.lock':
-        inspect(f, f.name)
+
+def diagnose(file, name, wal):
+    # A live snapshot is diagnostic only. Never use it to authorize changes.
+    parts = [file] + ([wal] if wal else [])
+    before = [stamp(part) for part in parts]
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp)/file.name
+        for part, expected in zip(parts, before):
+            with os.fdopen(os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+                info = os.fstat(src.fileno())
+                if (info.st_dev, info.st_ino) != expected[:2]:
+                    raise ValueError("File replaced during diagnosis")
+                with (Path(tmp)/part.name).open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+        if before != [stamp(part) for part in parts]:
+            raise ValueError("Database changed during diagnosis, retry after closing Codex")
+        inspect(target, name, snapshot=True)
+
+files = {f.name:f for f in base.iterdir()
+         if ('.sqlite' in f.name or '.db' in f.name) and f.name != '.sqlite-maintenance.lock'}
 if (base/'sqlite').exists():
-    for f in (base/'sqlite').iterdir():
-        inspect(f, 'sqlite/'+f.name)
+    files.update(('sqlite/'+f.name, f) for f in (base/'sqlite').iterdir())
+blocked = False
+sidecars = set()
+for name, file in sorted(files.items()):
+    if name in profile:
+        continue
+    parent, _, suffix = name.rpartition('-')
+    if parent not in profile or suffix not in ('wal','shm','journal'):
+        sys.exit("Unknown database: " + ascii(name))
+    try:
+        stamp(file)
+    except (ValueError, OSError) as error:
+        sys.exit(name + ": " + str(error))
+    if parent not in files:
+        sys.exit("Orphan SQLite sidecar: " + name)
+    if suffix == 'journal':
+        sys.exit("SQLite rollback journal present. Do not remove it: " + name)
+    sidecars.add(parent)
+if sidecars:
+    print("  SQLite WAL/SHM files present for: " + ", ".join(sorted(sidecars)), file=sys.stderr)
+    print("  Close Codex and its CLI, then run check again. Do not delete WAL/SHM files.", file=sys.stderr)
+    if not audit:
+        sys.exit(1)
+for name in sorted(files.keys() & profile.keys()):
+    try:
+        if audit:
+            diagnose(files[name], name, files.get(name+'-wal'))
+        else:
+            inspect(files[name], name)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        print("  " + name + ": " + str(error), file=sys.stderr)
+        blocked = True
+if blocked:
+    sys.exit(1)
+if sidecars:
+    sys.exit("All database schemas verified. WAL/SHM files still block changes.")
 if source:
     for i, line in enumerate((Path(source)/'manifest').read_text().splitlines()[1:]):
         path = line.split('\t',1)[1]
         if path.startswith(str(base)+'/') and path.endswith(('.db','.sqlite')):
-            inspect(Path(source)/(str(i)+'.bin'),str(Path(path).relative_to(base)))
+            try:
+                inspect(Path(source)/(str(i)+'.bin'),str(Path(path).relative_to(base)))
+            except (ValueError, OSError, sqlite3.Error) as error:
+                sys.exit("Invalid backup database: " + str(error))
 PY
+ return "$busy"
 }
 size(){ awk -v n="$1" 'BEGIN{split("B KB MB GB TB",u);i=1;while(n>=1000&&i<5){n/=1000;i++}printf "%.2f %s",n,u[i]}'; }
 overview(){
@@ -707,7 +795,7 @@ overview(){
 }
 if [[ $mode == check ]];then
  ((interactive)) && overview
- verify_storage 1
+ verify_storage 1 || exit 1
  ((interactive)) || echo '  Storage verified.'
  exit 0
 fi
@@ -968,6 +1056,7 @@ try:
     else:
         shutil.copyfile(src,tmp)
         with closing(sqlite3.connect(tmp)) as db:
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
             db.execute("PRAGMA trusted_schema=OFF")
             mode = db.execute("PRAGMA journal_mode").fetchone()[0]
             if mode not in ('wal','delete'):
@@ -981,9 +1070,10 @@ try:
             keep = {'_sqlx_migrations','codex_schema_migrations','projects','project_roots','automations',
                     'local_app_server_feature_enablement','thread_sections','remote_control_enrollments'}
             filters = {t:'thread_id IN (SELECT id FROM kept)' for t in
-                       ('thread_dynamic_tools','thread_attachments','thread_read_receipts','thread_turns',
+                       ('thread_dynamic_tools','thread_attachments','thread_read_receipts','thread_turns','guardian_review_feedback',
                         'thread_items','thread_history_projection_state','thread_realtime_items','local_thread_catalog','thread_timeline_ledger')}
-            filters.update(threads='id IN (SELECT id FROM kept)',turns='rollout IN (SELECT id FROM kept)',
+            filters.update(thread_spawn_edges='parent_thread_id IN (SELECT id FROM kept) AND child_thread_id IN (SELECT id FROM kept)',
+                           threads='id IN (SELECT id FROM kept)',turns='rollout IN (SELECT id FROM kept)',
                            facts='turn IN (SELECT id FROM turns WHERE rollout IN (SELECT id FROM kept))')
             for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
                 if table in keep or table.startswith('sqlite_'):
@@ -991,9 +1081,14 @@ try:
                 db.execute('DELETE FROM "' + table.replace('"','""') + '" WHERE NOT coalesce(('+filters.get(table,'0')+'),0)')
             db.commit()
             db.execute('VACUUM')
-            db.execute('PRAGMA journal_mode='+mode)
             if db.execute('PRAGMA integrity_check').fetchone()!=('ok',) or db.execute('PRAGMA foreign_key_check').fetchone():
                 sys.exit('Database check failed')
+        # Set WAL only after the last read. macOS can leave a persistent
+        # -shm beside the staged database if we query it after this switch.
+        if mode == 'wal':
+            with closing(sqlite3.connect(tmp)) as db:
+                if db.execute('PRAGMA journal_mode=wal').fetchone()!=('wal',):
+                    sys.exit('Could not restore WAL mode')
     after = src.lstat()
     if (before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_ino,after.st_size,after.st_mtime_ns):
         sys.exit("Chat state changed")

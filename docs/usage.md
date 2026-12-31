@@ -154,6 +154,8 @@ Redirecting the default menu yields a plain report. The scripts respect `NO_COLO
 
 Close Codex and its CLI before changing files. On Windows the home screen shows a read-only storage estimate. Run `check` for full schema validation. Windows uses the system library `winsqlite3.dll` via C# embedded in the PowerShell script. PowerShell must allow `Add-Type`. No additional installation is needed. macOS/Linux use Python 3 with `sqlite3`. Restore checks the manifest and destination paths.
 
+On macOS and Linux, `bash codex-cleaner.sh check` examines private temporary copies of each database and its WAL. Allow space for the largest pair. A passing SQLite quick check does not guarantee a supported schema. If WAL or SHM files remain, close Codex and its CLI and check again. Never delete those files manually. Sidecars and unsupported schemas block full reset and database restore.
+
 ### Windows database handling
 
 - A `-wal` file may contain committed changes. The `-shm` file indexes those changes. Leave both in place. During verification the cleaner checks exclusive access, copies the main file and WAL to temporary storage and asks SQLite to rebuild the index. The menu preview skips the copy. A busy file, orphan, rollback journal or unknown schema stops changes.
