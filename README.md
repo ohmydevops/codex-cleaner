@@ -7,7 +7,7 @@
 <p align="center">
   <a href="README.fa.md">فارسی</a> ·
   <a href="docs/usage.md">User guide</a> ·
-  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux (Experimental)</a>
+  <a href="docs/usage.md#macos-and-linux">macOS &amp; Linux</a>
 </p>
 
 ## Quick start on Windows
@@ -21,6 +21,16 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 ```
 
 Choose **1 · Dry run** to preview the reset. You can leave Codex open. No files change.
+
+## Quick start on macOS and Linux
+
+Review the [Bash script](codex-cleaner.sh), then run the latest version from `main` in your terminal. You need Bash 3.2 or later and Python 3 with `sqlite3`.
+
+```bash
+script=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$script" codex-cleaner
+```
+
+The menu opens with a read-only preview. Press **Q** to quit. If you already cloned the repository, run `bash codex-cleaner.sh` from its directory.
 
 **Full reset deletes local chats and can remove project files.**
 
