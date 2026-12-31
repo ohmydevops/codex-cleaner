@@ -2716,6 +2716,8 @@ if($reset -and $stateTargets.Count){
  Reset-LocalState
  if(Test-Open){throw 'Codex reopened. Stopping before file removal.'}
 }
+# Only collect ancestors of removed chat files. Never recurse over unseen entries.
+$chatFolders=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $removed=0;$bytes=0L
 foreach($f in $plan){
  try{
@@ -2730,6 +2732,14 @@ foreach($f in $plan){
   if(!(Test-Target $f.FullName $reset -Existing)){continue}
   [IO.File]::Delete($f.FullName)
   $bytes+=$f.Length;$removed++
+  if($reset -and $f.FullName.StartsWith($chatRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
+   $folder=$f.DirectoryName
+   $depth=$folder.Substring($chatRoot.Length+1).Split('\').Length
+   while($depth -gt 3 -and $chatFolders.Add($folder)){
+    $folder=[IO.Path]::GetDirectoryName($folder)
+    $depth--
+   }
+  }
   if($reset -and $deleteTasks -and $f.FullName.StartsWith($databasePrefix,[StringComparison]::OrdinalIgnoreCase) -and $f.FullName.Substring($databasePrefix.Length) -match $taskPattern){
    $folder=$f.DirectoryName
    if((Test-Physical $folder) -and ![IO.Directory]::GetFileSystemEntries($folder).Length){
@@ -2737,6 +2747,15 @@ foreach($f in $plan){
    }
   }
   Show-Step Removed $removed ($plan.Count-$stateTargets.Count) $f.FullName
+ }catch{Write-Warning $_.Exception.Message}
+}
+foreach($folder in ($chatFolders | Sort-Object Length -Descending)){
+ try{
+  if((Test-Physical $folder) -and (Test-Target ($folder+'\probe') $true)){
+   [IO.Directory]::Delete($folder,$false)
+  }
+ }catch [IO.IOException]{
+  # A protected file, link or new entry keeps its enclosing directory.
  }catch{Write-Warning $_.Exception.Message}
 }
 if($stateTargets.Count){Show-Line "  Cleared history in $($stateTargets.Count) files. Kept projects and settings." Green}

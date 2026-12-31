@@ -978,7 +978,18 @@ backup = op == 'backup'
 done = size = 0
 
 def verify(path, stamp):
-    parent = os.path.dirname(path)
+    check_parents(os.path.dirname(path))
+    return check_file(os.lstat(path), stamp)
+
+def check_file(s, stamp):
+    current = (s.st_size, s.st_mtime_ns // 10**9, s.st_ino, s.st_dev,
+               s.st_uid, s.st_nlink, s.st_ctime_ns // 10**9)
+    if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid()
+            or s.st_nlink != 1 or current != stamp):
+        raise OSError('Source changed')
+    return s.st_size
+
+def check_parents(parent):
     check_repo = True
     while parent != b'/':
         if not stat.S_ISDIR(os.lstat(parent).st_mode):
@@ -991,13 +1002,51 @@ def verify(path, stamp):
                         and os.path.isdir(parent+b'/refs'))):
                 raise OSError('Repository detected')
         parent = os.path.dirname(parent)
-    s = os.lstat(path)
-    current = (s.st_size, s.st_mtime_ns // 10**9, s.st_ino, s.st_dev,
-               s.st_uid, s.st_nlink, s.st_ctime_ns // 10**9)
-    if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid()
-            or s.st_nlink != 1 or current != stamp):
-        raise OSError('Source changed')
-    return s.st_size
+
+# scandir emits siblings together. Pin one directory for the batch and
+# unlink only reviewed names relative to that descriptor.
+chat_prefix = home + b'/Documents/Codex/'
+folders = {}
+current_dir = handle = None
+
+def remove_chat_file(path, stamp):
+    global current_dir, handle
+    parent, name = os.path.split(path)
+    if parent != current_dir:
+        if handle is not None:
+            os.close(handle)
+            current_dir = handle = None
+        check_parents(parent)
+        handle = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        current_dir = parent
+    length = check_file(os.stat(name, dir_fd=handle, follow_symlinks=False), stamp)
+    os.unlink(name, dir_fd=handle)
+    if parent not in folders:
+        # Leave the date, chat and work/outputs roots in place.
+        parts = parent[len(chat_prefix):].split(b'/')
+        if len(parts) > 3 and parts[2] in (b'work', b'outputs'):
+            folders[parent] = os.fstat(handle)
+            for depth in range(len(parts)-1, 3, -1):
+                folder = chat_prefix + b'/'.join(parts[:depth])
+                if folder in folders:
+                    break
+                try:
+                    folders[folder] = os.lstat(folder)
+                except OSError:
+                    break
+    return length
+
+def finish_folders():
+    if handle is not None:
+        os.close(handle)
+    for folder in sorted(folders, key=len, reverse=True):
+        try:
+            check_parents(folder)
+            before = folders[folder]
+            if before.st_uid == os.geteuid() and os.path.samestat(before, os.lstat(folder)):
+                os.rmdir(folder)  # Fails closed on protected, skipped or new entries.
+        except OSError:
+            pass
 
 with os.fdopen(3, 'rb') as records:
     if backup:
@@ -1008,14 +1057,17 @@ with os.fdopen(3, 'rb') as records:
         fields, path = line[:-1].split(b'\t')
         stamp = tuple(map(int, fields.split()))
         try:
-            length = verify(path, stamp)
             if backup:
+                length = verify(path, stamp)
                 target = os.path.join(dest, str(done)+'.bin')
                 shutil.copy2(path, target)
                 if os.lstat(target).st_size != verify(path, stamp):
                     raise OSError('Backup size changed')
                 manifest.write(b'%d\t%s\n' % (length, path))
+            elif reset == '1' and path.startswith(chat_prefix):
+                length = remove_chat_file(path, stamp)
             else:
+                length = verify(path, stamp)
                 if reset == '0' and re.fullmatch(b'[a-f0-9]{16}_[01]', os.path.basename(path)):
                     peer = b'1' if path.endswith(b'0') else b'0'
                     if any(os.path.lexists(path[:-1]+x) for x in (peer, b's')):
@@ -1037,6 +1089,7 @@ with os.fdopen(3, 'rb') as records:
         if done != int(total):
             sys.exit('Incomplete backup.')
     else:
+        finish_folders()
         print(done, size)
 PY
 }
@@ -1657,6 +1710,18 @@ if command -v python3 >/dev/null;then
  result=$(batch_files remove '' "$((count-updated))") || die 'Removal interrupted. Some files may already have been removed.'
  read -r removed bytes <<< "$result"
 else
+ # Without Python, try empty-only removal once per group of siblings.
+ prune_chat_folder(){
+  local folder=$1 rel
+  ((reset)) && [[ $folder == "$chats/"* ]] || return 0
+  while [[ $folder == "$chats/"* ]];do
+   rel=${folder#"$chats"/}
+   [[ $rel =~ $chat_re && -O $folder ]] && allowed "$folder/probe" 1 || break
+   rmdir "$folder" 2>/dev/null || break
+   folder=${folder%/*}
+  done
+ }
+ last_folder=''
  for ((i=0;i<count;i++)); do
   [[ ${rewrite[i]} == 1 ]] && continue
   p=${paths[i]}
@@ -1664,8 +1729,16 @@ else
   details=$(meta "$p") || continue
   [[ $details == "${stamps[i]}" ]] || continue
   if ((!reset)) && [[ ${p##*/} =~ ^[a-f0-9]{16}_[01]$ ]] && paired "$p"; then continue; fi
-  if command rm -f -- "$p"; then ((removed++)); ((bytes+=${details%% *})); printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p";fi
+  if command rm -f -- "$p"; then
+   ((removed++)); ((bytes+=${details%% *}))
+   printf '  [Removed %d/%d] %q\n' "$removed" "$count" "$p"
+   if [[ ${p%/*} != "$last_folder" ]];then
+    prune_chat_folder "$last_folder"
+    last_folder=${p%/*}
+   fi
+  fi
  done
+ prune_chat_folder "$last_folder"
 fi
 printf '  Removed %s files / %s. Skipped %s.\n' "$removed" "$(size "$bytes")" "$((count-removed-updated))"
 ((removed+updated == count)) || exit 2

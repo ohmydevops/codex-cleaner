@@ -93,7 +93,10 @@ for mock_platform in "$(uname -s)"; do
  mkdir -p "$old/work/repo/.git" "$old/outputs"
  echo output > "$old/outputs/final.pdf"
  modules="$old/work/node_modules/example package"
- mkdir -p "$modules"
+ clean="$old/outputs/node_modules"
+ mkdir -p "$modules" "$clean/pkg/lib"
+ echo first > "$clean/pkg/lib/one.js"
+ echo second > "$clean/pkg/two.js"
  for ((i=1;i<=120;i++)); do echo "module $i" > "$modules/$i.js"; done
  echo protected-nested > "$modules/auth.json"
  ln -s "$old/work/repo/app.js" "$modules/link"
@@ -111,6 +114,7 @@ for mock_platform in "$(uname -s)"; do
  sleep 1
  result=$(bash "$script" reset <<< $'D\ny\nRESET' 2>&1)
  [[ $(grep -c '\[Removed ' <<< "$result") -le 3 ]]
+ [[ ! -e $clean && -d $old/outputs ]]
  [[ -L $modules/link && $(cat "$modules/auth.json") == protected-nested ]]
  for ((i=1;i<=120;i++)); do [[ ! -e $modules/$i.js ]]; done
  [[ ! -e $auth ]]
@@ -127,6 +131,7 @@ for mock_platform in "$(uname -s)"; do
  check_login_files
  [[ $(cat "$cfg") == newconfig && $(cat "$db") == saved && -f $chat && -e $old/work/a && -e $old/outputs/final.pdf ]]
  for ((i=1;i<=120;i++)); do [[ $(cat "$modules/$i.js") == "module $i" ]]; done
+ [[ $(cat "$clean/pkg/lib/one.js") == first && $(cat "$clean/pkg/two.js") == second ]]
  [[ -f $task ]]
  echo '{"id":"11111111-2222-3333-4444-555555555555","thread_name":"My chat"}' > "$CODEX_HOME/session_index.jsonl"
  echo '{"id":"other","thread_name":"Other"}' >> "$CODEX_HOME/session_index.jsonl"
