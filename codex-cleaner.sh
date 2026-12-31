@@ -580,7 +580,7 @@ script_path=$0
 [[ $script_path == /* ]] || script_path="$PWD/$script_path"
 launch_dir=$(pwd -P) || die 'Cannot verify working directory.'
 script_dir=$(cd -P -- "${script_path%/*}" && pwd -P) || die 'Cannot verify script path.'
-root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite(-(wal|shm|journal))?)$'
+root_re='^([.]codex-global-state[.]json([.]bak)?|auth[.]json|models_cache[.]json|history[.]jsonl|session_index[.]jsonl([.]lock)?|transcription-history[.]jsonl|realtime-voice-continuity[.]json|version[.]json|([.]codex-global-state|[a-z_]+_[0-9]+)[.]sqlite)$'
 cache_re='^((web/Codex/)?Default/(Partitions/[a-zA-Z0-9%._-]+/)?)?(Cache/Cache_Data|Code Cache/(js|wasm))/[0-9a-f]{16}_[01]$'
 log_re='^([0-9]{4}/[0-9]{2}/[0-9]{2}/)?codex-desktop-[a-zA-Z0-9-]+[.]log$'
 png_re='^codex-clipboard-[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}[.]png$'
@@ -639,7 +639,7 @@ digest(){
  printf '%s' "${v%% *}"
 }
 verify_storage(){
- local scope=$1 src=$2 p
+ local scope=$1 src=$2 phase=${3:-final} p
  [[ $EUID -ne 0 && -d $HOME && -O $HOME ]] && physical "$HOME" || die 'Cannot verify user home.'
  for p in "$web" "$logs";do
   physical "$p" && [[ ! -e $p || ( -d $p && -O $p ) ]] || die "Unsafe storage path: $p"
@@ -659,9 +659,12 @@ verify_storage(){
   if [[ -e $p || -L $p ]];then needs_db=1;fi
  done
  if [[ -n $src ]] && grep -Eq '[.](sqlite|db)$' "$src/manifest";then needs_db=1;fi
- if ((!needs_db)); then return "$busy"; fi
+ if ((!needs_db)); then
+  [[ $phase != commit || -z $db_plan ]] || die 'Database files disappeared.'
+  return "$busy"
+ fi
  command -v python3 >/dev/null || die 'Cannot verify databases without Python 3 and sqlite3.'
- python3 -I - "$base" "$src" "$audit" <<'PY' || die 'Storage not ready for changes.'
+ python3 -I - "$base" "$src" "$audit" "$phase" "$db_plan" <<'PY' || die 'Storage not ready for changes.'
 import hashlib, json, os, shutil, sqlite3, stat, sys, tempfile
 from pathlib import Path
 base, source = Path(sys.argv[1]), sys.argv[2]
@@ -686,6 +689,7 @@ profile = {
     '819cd14eae59f217cb5383d3b24b39ba3ae7d4d1dceb6769c03d663f02b03fbf']
 }
 audit = sys.argv[3] == "1"
+phase, planned = sys.argv[4:6]
 def stamp(file):
     info = file.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
@@ -696,11 +700,17 @@ def inspect(file, name, snapshot=False):
     stamp(file)
     if name not in profile:
         raise ValueError("Unknown database")
-    # Only private copies may rebuild a WAL index. Originals stay immutable.
+    # During inspection only private copies may rebuild a WAL index.
     flags = '?mode=rw' if snapshot else '?mode=ro&immutable=1'
     db = sqlite3.connect(file.as_uri() + flags, uri=True)
     try:
         db.execute("PRAGMA trusted_schema=OFF")
+        if snapshot and Path(str(file)+'-wal').exists() and Path(str(file)+'-wal').stat().st_size > 32:
+            # SQLite silently ignores some malformed WALs. Require a committed
+            # frame on the private copy before trusting a nonempty log.
+            busy, frames, applied = db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            if busy or frames <= 0 or applied != frames:
+                raise ValueError("Cannot verify committed WAL frames")
         db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
         rows = [dict(r) for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")]
@@ -732,6 +742,78 @@ def diagnose(file, name, wal):
             raise ValueError("Database changed during diagnosis, retry after closing Codex")
         inspect(target, name, snapshot=True)
 
+def unlocked(path):
+    # SQLite readers hold a shared lock in this range, including WAL readers.
+    import fcntl
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+    except BlockingIOError:
+        raise ValueError("Database busy. Close Codex and other database clients.")
+    finally:
+        os.close(fd)
+
+def checkpoint_macos(path):
+    # Apple SQLite persists the WAL and SHM by default. Use SQLite's own
+    # final-close cleanup, never unlink or restore a sidecar ourselves.
+    import ctypes as c, _sqlite3
+    lib = c.CDLL(_sqlite3.__file__)
+    def api(name, *args):
+        fn = getattr(lib, 'sqlite3_' + name)
+        fn.argtypes = args
+        fn.restype = c.c_int
+        return fn
+    ptr, string, integer = c.c_void_p, c.c_char_p, c.c_int
+    connect = api('open_v2', string, c.POINTER(ptr), integer, string)
+    execute = api('exec', ptr, string, ptr, ptr, ptr)
+    control = api('file_control', ptr, string, integer, ptr)
+    flush = api('wal_checkpoint_v2', ptr, string, integer, ptr, ptr)
+    close = api('close', ptr)
+    db = ptr()
+    def check(rc):
+        if rc:
+            raise ValueError("SQLite checkpoint failed (code %d). Close all database clients." % rc)
+    try:
+        # READWRITE | NOFOLLOW, without CREATE
+        check(connect(os.fsencode(path), c.byref(db), 0x01000002, None))
+        check(execute(db, b'PRAGMA trusted_schema=OFF; BEGIN EXCLUSIVE; COMMIT;', None, None, None))
+        check(control(db, b'main', 10, c.byref(integer(0))))  # SQLITE_FCNTL_PERSIST_WAL
+        check(flush(db, b'main', 3, None, None))  # SQLITE_CHECKPOINT_TRUNCATE
+    finally:
+        if db:
+            check(close(db))
+
+def checkpoint(path):
+    if sys.platform == 'darwin':
+        checkpoint_macos(path)
+    else:
+        from contextlib import closing
+        with closing(sqlite3.connect(path.as_uri()+'?mode=rw', uri=True, timeout=0)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('BEGIN EXCLUSIVE')
+            db.commit()
+            if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                raise ValueError("Database busy during checkpoint")
+    if any(os.path.lexists(str(path)+suffix) for suffix in ('-wal','-shm','-journal')):
+        raise ValueError("SQLite sidecars still in use")
+
+def validate_pair(file, wal, shm):
+    with file.open('rb') as src:
+        header = src.read(20)
+    if header[18:20] != b'\x02\x02':
+        raise ValueError("Sidecar for a non-WAL database")
+    if shm and shm.stat().st_size % 32768:
+        raise ValueError("Invalid SHM size")
+    if wal and wal.stat().st_size:
+        with wal.open('rb') as src:
+            data = src.read(32)
+        page = int.from_bytes(header[16:18], 'big')
+        page = 65536 if page == 1 else page
+        if (len(data) != 32 or int.from_bytes(data[:4], 'big') not in (0x377f0682, 0x377f0683)
+                or int.from_bytes(data[8:12], 'big') != page
+                or (wal.stat().st_size - 32) % (page + 24)):
+            raise ValueError("Invalid or truncated WAL")
+
 files = {f.name:f for f in base.iterdir()
          if ('.sqlite' in f.name or '.db' in f.name) and f.name != '.sqlite-maintenance.lock'}
 if (base/'sqlite').exists():
@@ -755,12 +837,24 @@ for name, file in sorted(files.items()):
     sidecars.add(parent)
 if sidecars:
     print("  SQLite WAL/SHM files present for: " + ", ".join(sorted(sidecars)), file=sys.stderr)
-    print("  Close Codex and its CLI, then run check again. Do not delete WAL/SHM files.", file=sys.stderr)
-    if not audit:
-        sys.exit(1)
+    if phase == 'final':
+        sys.exit("Database reopened during cleanup. Nothing further will be changed.")
+    if phase != 'commit':
+        print("  SQLite will checkpoint after confirmation. Do not delete sidecars manually.", file=sys.stderr)
+try:
+    initial = {name: stamp(f) for name, f in files.items()}
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+token = hashlib.sha256(json.dumps(initial, sort_keys=True).encode()).hexdigest()
+if phase == 'commit' and token != planned:
+    sys.exit("Database files changed since review. Please retry.")
 for name in sorted(files.keys() & profile.keys()):
     try:
-        if audit:
+        if not audit:
+            unlocked(files[name])
+        if name in sidecars:
+            validate_pair(files[name], files.get(name+'-wal'), files.get(name+'-shm'))
+        if audit or name in sidecars:
             diagnose(files[name], name, files.get(name+'-wal'))
         else:
             inspect(files[name], name)
@@ -769,8 +863,6 @@ for name in sorted(files.keys() & profile.keys()):
         blocked = True
 if blocked:
     sys.exit(1)
-if sidecars:
-    sys.exit("All database schemas verified. WAL/SHM files still block changes.")
 if source:
     for i, line in enumerate((Path(source)/'manifest').read_text().splitlines()[1:]):
         path = line.split('\t',1)[1]
@@ -779,6 +871,26 @@ if source:
                 inspect(Path(source)/(str(i)+'.bin'),str(Path(path).relative_to(base)))
             except (ValueError, OSError, sqlite3.Error) as error:
                 sys.exit("Invalid backup database: " + str(error))
+if phase in ('plan','commit'):
+    if any(stamp(files[name]) != original for name, original in initial.items()):
+        sys.exit("Database changed during verification. Please retry.")
+if phase == 'plan':
+    print(token)
+elif phase == 'commit':
+    for name in sorted(sidecars):
+        try:
+            path = files[name]
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                part = Path(str(path)+suffix)
+                if (stamp(part) if os.path.lexists(part) else None) != initial.get(name+suffix):
+                    raise ValueError("Files changed before checkpoint")
+            unlocked(path)
+            checkpoint(path)
+            inspect(path, name)
+            print(name)
+        except (ImportError, AttributeError, ValueError, OSError, sqlite3.Error) as error:
+            sys.exit(name + ": " + str(error))
+
 PY
  return "$busy"
 }
@@ -795,11 +907,34 @@ overview(){
 }
 if [[ $mode == check ]];then
  ((interactive)) && overview
- verify_storage 1 || exit 1
+ verify_storage 1 "" check || exit 1
  ((interactive)) || echo '  Storage verified.'
  exit 0
 fi
-if [[ $mode == reset || $mode == clean || $mode == auto ]];then verify_storage "$reset";fi
+db_plan=''
+if [[ $mode == reset ]]; then
+ db_plan=$(verify_storage 1 "" plan) || exit 1
+elif [[ $mode == clean || $mode == auto ]]; then verify_storage 0; fi
+
+# Refresh only the stamps of databases SQLite itself just checkpointed.
+commit_databases(){
+ local changed name j details
+ changed=$(verify_storage 1 "$1" commit) || exit 1
+ [[ -n $changed ]] || return 0
+ while IFS= read -r name; do
+  details=$(meta "$base/$name") || die 'Checkpointed database unavailable.'
+  if [[ $mode == restore ]]; then
+   for j in "${!targets[@]}"; do
+    if [[ ${targets[j]} == "$base/$name" ]]; then current[j]=$details; fi
+   done
+  else
+   for j in "${!paths[@]}"; do
+    if [[ ${paths[j]} == "$base/$name" ]]; then stamps[j]=$details; fi
+   done
+  fi
+ done <<< "$changed"
+ verify_storage 1 "$1"
+}
 check_space(){
  local dest=$1 bytes=$2 count=$3 free reserve required
  free=$(df -Pk "$dest" | awk 'END{print $4}') || die 'Cannot measure free space.'
@@ -892,7 +1027,7 @@ restore_snapshot(){
   done
  } < "$dir/manifest"
  ((i)) || { echo '  No files to restore.';exit 0; }
- verify_storage "$reset" "$dir"
+ db_plan=$(verify_storage "$reset" "$dir" plan) || exit 1
  printf '  Checked %s files / %q\n' "$i" "$dir"
  printf '  RESTORE will overwrite %s existing files without a backup.\n' "${#paths[@]}"
  echo '  Other files stay in place. If interrupted, restore can be partial.'
@@ -908,7 +1043,7 @@ restore_snapshot(){
  for ((j=0;j<${#volumes[@]};j++));do
   check_space "${folders[j]}" "${sizes[j]}" "${counts[j]}"
  done
- verify_storage "$reset" "$dir"
+ if ((reset)); then commit_databases "$dir"; else verify_storage 0 "$dir"; fi
  running && die 'Close Codex first.'
  trap 'if [[ -n $stage && -f $stage && ! -L $stage ]];then command rm -f -- "$stage";fi' EXIT
  for ((i=0;i<${#targets[@]};i++)); do
@@ -961,10 +1096,25 @@ measure(){
 # Only inspect task metadata after verify_storage has accepted the local databases.
 task_plan(){
  python3 -I - "$base" <<'PY'
-import json, os, random, re, sqlite3, sys, unicodedata
+import json, os, random, re, shutil, sqlite3, sys, tempfile, unicodedata
 from pathlib import Path
-from contextlib import closing
+from contextlib import closing, contextmanager
 base = Path(sys.argv[1])
+@contextmanager
+def task_db(file):
+    # Include committed WAL frames in automation decisions without opening
+    # the original databases with write access before confirmation.
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp)/file.name
+        for part in (file, Path(str(file)+'-wal')):
+            if part.exists():
+                shutil.copyfile(part, Path(tmp)/part.name, follow_symlinks=False)
+                if (Path(tmp)/part.name).is_symlink():
+                    sys.exit("Linked task database")
+        with closing(sqlite3.connect(target.as_uri()+'?mode=rw', uri=True)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('PRAGMA query_only=ON')
+            yield db
 tasks, linked, titles, folders = {}, set(), {}, {}
 def add(key, name, target):
     if not key:
@@ -1001,7 +1151,7 @@ if root.exists():
         add(data.get('id',folder.name),data.get('name'),data.get('target_thread_id'))
 for file in (base/'sqlite/codex.db',base/'sqlite/codex-dev.db'):
     if file.exists():
-        with closing(sqlite3.connect(file.as_uri()+'?immutable=1',uri=True)) as db:
+        with task_db(file) as db:
             for row in db.execute('SELECT id,name,target_thread_id FROM automations'):
                 add(*row)
 if not tasks:
@@ -1016,7 +1166,7 @@ if linked and idx.is_file() and not idx.is_symlink():
                     titles[row['id']] = row.get('thread_name')
 state = base/'state_5.sqlite'
 if linked and state.exists():
-    with closing(sqlite3.connect(state.as_uri()+'?immutable=1',uri=True)) as db:
+    with task_db(state) as db:
         for key,name,cwd in db.execute('SELECT id,name,cwd FROM threads'):
             if key in linked:
                 titles[key] = name or titles.get(key)
@@ -1395,7 +1545,7 @@ if [[ $mode == clean || $mode == reset ]]; then
   read_choice answer '  %s %s files? Type %s > ' "$action" "$count" "$word"
  fi
  [[ $answer == "$word" ]] || { echo '  Cancelled.'; exit 0; }
- verify_storage "$reset"
+ if ((reset)); then commit_databases; else verify_storage 0; fi
  if ((backup));then snapshot "${backup_paths[@]}";fi
 fi
 verify_storage "$reset"

@@ -3,6 +3,7 @@ cd "$(dirname "$0")/.."
 script="$PWD/codex-cleaner.sh"
 mkdir -p .fixtures
 python3 tests/check-unix.py
+python3 tests/wal-unix.py
 HOME=$(mktemp -d "$PWD/.fixtures/test unix.XXXXXXXX")
 export HOME
 export TMPDIR="$HOME/Temp" CODEX_HOME="$HOME/.codex" XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
