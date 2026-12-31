@@ -27,7 +27,11 @@ if ($LASTEXITCODE -eq 0) { & ([scriptblock]::Create($script)) }
 ابتدا [اسکریپت Bash](codex-cleaner.sh) را بررسی کنید. برای اجرای آخرین نسخهٔ شاخهٔ `main`، دستور زیر را در ترمینال بزنید. به Bash نسخهٔ ۳.۲ یا بالاتر و Python 3 با ماژول `sqlite3` نیاز دارید.
 
 ```bash
-script=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$script" codex-cleaner
+base=https://raw.githubusercontent.com
+repo=ohmydevops/codex-cleaner
+url="$base/$repo/main/codex-cleaner.sh"
+script=$(curl -fsSL "$url") &&
+  bash -c "$script" codex-cleaner
 ```
 
 منو با پیش‌نمایش باز می‌شود و هیچ فایلی تغییر نمی‌کند. برای خروج **Q** را بزنید. اگر قبلاً مخزن را کلون کرده‌اید، در پوشهٔ آن `bash codex-cleaner.sh` را اجرا کنید.

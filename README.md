@@ -27,7 +27,11 @@ Choose **1 · Dry run** to preview the reset. You can leave Codex open. No files
 Review the [Bash script](codex-cleaner.sh), then run the latest version from `main` in your terminal. You need Bash 3.2 or later and Python 3 with `sqlite3`.
 
 ```bash
-script=$(curl -fsSL https://raw.githubusercontent.com/ohmydevops/codex-cleaner/main/codex-cleaner.sh) && bash -c "$script" codex-cleaner
+base=https://raw.githubusercontent.com
+repo=ohmydevops/codex-cleaner
+url="$base/$repo/main/codex-cleaner.sh"
+script=$(curl -fsSL "$url") &&
+  bash -c "$script" codex-cleaner
 ```
 
 The menu opens with a read-only preview. Press **Q** to quit. If you already cloned the repository, run `bash codex-cleaner.sh` from its directory.
